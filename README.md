@@ -1,0 +1,170 @@
+# doubao-bridge
+
+把「已登录豆包的 Chrome（bsk 扩展实例 `e599e111`）」包装成 OpenAI 兼容接口，
+**同时提供生图和聊天两种能力**，供 Toonflow 等客户端调用。
+不消耗豆包 API 额度，出图约 2K（右下角带「豆包 AI 生成」水印）。
+
+## 八个生图引擎（前六条自动降级，后三条需显式指定）
+
+| 顺序 | 引擎 | 通道 | 说明 |
+|---|---|---|---|
+| 1 | 豆包 `doubao-image` | bsk 扩展（`DOUBAO_BSK_INSTANCE`，默认 `e599e111`） | 2K，右下角有「豆包 AI 生成」水印 |
+| 2 | 千问 `qianwen-image` | bsk 扩展 + 上传参考图（或 CDP） | 支持参考图，最能保一致性 |
+| 3 | 通义万相 `wan-image` | **夸克 CDP** 驱动 `create.wan.video` | Wan2.7 Pro，2K 无水印（9:16=1530×2720）；2 积分出 4 张 |
+| — | RunningHub `runow-image` | **夸克 CDP** 驱动 `runninghub.cn/runow` | 全能图片2.0-低价版，2K JPG 1536×2752（左上角淡「AI生成」）；新额度内免费，之后 1K/2K **19 积分/张**、4K 30，**不进自动链路** |
+| 5 | 混元 `hunyuan-image` | **夸克 CDP（9336 等）** 驱动元宝网页版 | Hy Image3.5，1792×1344 / 1152×2048 PNG，无水印 |
+| 6 | 即梦 `jimeng-image` | 夸克 CDP 驱动 `jimeng.jianying.com` | Seedream 2K 原图，无水印；2K≈8 分/张 |
+| 7 | 百度文心 `baidu-image` | 夸克 CDP 驱动 `wenxin.baidu.com` | 864px，右下角「百度AI」水印 |
+| — | wan27ai `wan27-image` | 夸克 CDP 驱动 `wan27ai.org` | **第三方付费站**，唯一支持 9 张参考图；免费额度 10 < 最低消耗 20，**不进自动链路** |
+| — | RunningHub国际站 `rhai-image` | **夸克 CDP** 驱动 `runninghub.ai/runow` | 默认 `Nano Banana2-Low-Cost`（2026-12-03 全量扫描的**免费档**），2K 9:16 出 1536×2752 JPG；次便宜 `Nano Banana2-Lite-Low-Cost` 6.8 积分，最贵 Kling 4.0 Long Image 522.92；**不进自动链路** |
+
+`model` 传 `auto-image`/`auto` 时按 豆包 → 千问 → 万相 → 混元 → 即梦 → 百度 依次尝试
+（两个 RunningHub 和 wan27ai 都不在里面，避免自动扣费）；
+命中 `额度/积分/次数/上限…` 或 `风控/违规/不合规…` 时，**先把提示词合规化重试一次**，
+仍失败才换下一个引擎。想看当前引擎可用性：
+
+```bash
+curl http://127.0.0.1:8095/v1/engines
+# {"order":["doubao","qianwen","wan","hunyuan","jimeng","baidu"],
+#  "runow":{"cdp":true,"tab":true,"logged_in":true,"model":"全能图片2.0-低价版","cost":["19积分"]}}
+```
+
+### RunningHub Runow 通道要点
+
+1. 夸克里登录 `runninghub.cn`，停在 `/runow/home?mode=image`（或任意 `/runow/<projectId>?view=chat`）；
+2. 模型选 **`全能图片2.0-低价版`**（这是最便宜的一档；「官方版」要 49 分起）；
+3. **计费**：新额度没用完时是 `免费`（实测前 3~4 张 `free:true`），用完后
+   1K/2K **19 积分/张**、4K 30 积分，从账户余额扣 —— 驱动会把当前单价打到日志里；
+4. 单张 35~40 秒，一次提交出 **1 张**，桥接按 `n` 循环提交；
+5. ⚠️ **标签页必须保持前台**：页面后台会被 Chrome 节流，进度计时卡死，
+   驱动每次都会 `Page.bringToFront` + `FocusEmulation` 自愈。
+
+### 万相通道要点
+
+1. 夸克里登录 `create.wan.video`，页面停在 `/generate/image/generate?model=wan2.7-pro`；
+2. 积分靠右上角「Check in」每日领 **6 分**（1 天有效），**积分为 0 时提交按钮被禁用**，
+   桥接会在提交前自动试着签到一次；
+3. 一次提交固定出 **4 张**、扣 **2 积分**，桥接按 `n` 截取；
+4. 结果图 `cdn.wanxai.com/...?x-oss-process=...` **去掉 query 才是原图**（带 query 是 500px 缩略）；
+5. 输入框是 Slate，且**初始未挂载**：必须对占位区派发真实鼠标事件（`Input.dispatchMouseEvent`），
+   JS `.click()` 无效。
+
+### wan27ai.org（第三方，需充值，不进自动链路）
+
+`model` 传 `wan27-image` 才会走它；`auto` 链路永远不碰，避免白等。
+
+- 站点不需要登录，但**按 IP 给额度**：匿名每天 10 credits，而 1K 一张就要 **20**
+  → 免费额度连一张都出不了，实测点生成弹 `Insufficient credits. Please top up to keep creating.`
+- 计费：1K=20 / 2K=30 / 4K=40 credits，充值约 $1/100 credits（≈¥1.4/张 1K）。
+- 唯一好处：**参考图最多 9 张**（`mode: multiReference`），其它通道最多 3 张或完全不支持。
+- 驱动提交前会比对 `Remaining / Cost`，不够直接报错（~2 秒），不会卡到超时。
+
+### 混元通道为什么走 CDP 而不是扩展
+
+夸克里的 bsk 扩展会被回收/协议版本 mismatch，而夸克支持 `--remote-debugging-port`。
+所以混元通道用 `quark_cdp.py`（裸 WebSocket 说 CDP 协议）直连夸克：
+
+1. 先双击 **`启动夸克-调试模式.cmd`**（内部 `--remote-debugging-port=9336`）；
+2. 夸克里登录 `yuanbao.tencent.com`；
+3. 桥接会自己找 9336/9335/9334/9333 中可用的端口，复用已登录的元宝标签页。
+
+⚠️ 夸克**必须用双击 .cmd / 快捷方式**启动。如果在自动化会话里 `Start-Process` 派生，
+进程会随宿主 Job Object 一起被回收 —— 表现就是"夸克开 30 秒自己没了"。
+
+## 组件
+
+| 文件 | 作用 |
+|---|---|
+| `bridge.py` | 桥接服务主体（Python 标准库，无第三方依赖） |
+| `wan_driver.py` | 通义万相（create.wan.video）生图驱动，CDP 直连 |
+| `runow_driver.py` | RunningHub Runow（免费全能图片）生图驱动，CDP 直连 |
+| `rhai_driver.py` | RunningHub 国际站 Runow（runninghub.ai，Nano Banana2 免费档）生图驱动，CDP 直连 |
+| `wan27_driver.py` | wan27ai.org 第三方 Wan 2.7 驱动（付费，支持 9 张参考图） |
+| `hunyuan_driver.py` | 元宝（混元）生图驱动，CDP 直连 |
+| `jimeng_driver.py` | 即梦生图驱动，CDP 直连 |
+| `baidu_driver.py` | 百度文心生图驱动，CDP 直连 |
+| `quark_cdp.py` | 极简 CDP 客户端 + 端口自动发现 |
+| `_make_providers.py` | 生成 Toonflow 的 `data/providers/*.ts` 适配器（万相/RunningHub/即梦/百度/元宝/wan27） |
+| `启动夸克-调试模式.cmd` | 带 9336 调试端口启动夸克 |
+| `start-bridge.cmd` | 手动启动桥接（已复制一份到「启动」文件夹，开机自启） |
+| `images/` | 生成的 PNG 落盘目录，通过 `http://127.0.0.1:8095/files/<name>.png` 对外提供 |
+| `hy_test.py` | 单独跑一次混元生图，联调用 |
+| `bridge.log` | 运行日志 |
+
+
+## 依赖
+
+1. **bsk CLI**：`C:\Users\Administrator\.local\bin\bsk.exe`
+2. **Chrome + browser-skill 扩展**，且该实例已登录 `doubao.com`
+   - 实例 ID 写在环境变量 `DOUBAO_BSK_INSTANCE`，默认 `e599e111`
+   - 看当前实例：`bsk browsers`
+3. Toonflow 里已装好供应商文件 `data\providers\doubao.ts`
+
+## 接口
+
+```bash
+# 生图
+curl -X POST http://127.0.0.1:8095/v1/images/generations \
+  -H "Content-Type: application/json" \
+  -d '{"model":"doubao-image","prompt":"一只戴墨镜的橘猫","n":1}'
+# -> {"created":...,"data":[{"url":"http://127.0.0.1:8095/files/xxx.png"}]}
+
+# 聊天（OpenAI 兼容，支持 stream:true 的 SSE）
+curl -N -X POST http://127.0.0.1:8095/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model":"doubao-web","messages":[{"role":"user","content":"你好"}],"stream":true}'
+
+curl http://127.0.0.1:8095/health
+curl http://127.0.0.1:8095/v1/models
+```
+
+生图单张约 20~60 秒；`n` 最多 4，串行生成。聊天单轮约 15~25 秒。
+生图与聊天共用一把锁，**同一时刻只跑一个浏览器任务**。
+
+### 聊天的两点限制（设计如此）
+
+1. **无上下文延续**：每次请求都会新开一个豆包对话，历史由调用方在 `messages` 里自己带。
+2. **提示词会被压缩**：`system` 超过 `DOUBAO_SYSTEM_BUDGET`（默认 2200 字）时只保留头 68% + 尾，
+   总提示超过 `DOUBAO_MAX_CHAT_CHARS`（默认 5000 字）时保留头尾。
+   原因：Toonflow 的 system 里大量是工具/节点说明，豆包网页版塞进去会直接卡住不回复（实测 1.6 万字 → 180 秒零输出；压到 2200 字 → 19 秒正常）。
+
+## 启动 / 停止
+
+```powershell
+# 启动
+C:\doubao-bridge\start-bridge.cmd
+# 或前台
+python C:\doubao-bridge\bridge.py
+
+# 停止：结束占用 8095 的进程
+netstat -ano | findstr :8095
+taskkill /PID <pid> /F
+```
+
+## 踩过的坑
+
+- **`press Enter` 提交不了**：豆包输入框是 ProseMirror，必须点「发送」按钮。
+- **坐标点击会被「Agent 正在控制」浮层挡住**：`bridge.py` 改为用 JS 派发
+  `pointerdown/mousedown/pointerup/mouseup/click` 到 `button[aria-label="发送"]`。
+- **页面里 320×320 的 `image-qvalue.png` 是加载占位图**，不是成品；
+  真正的图是 `naturalWidth > 1000` 且 URL 含 `rc_gen_image`。
+- **bsk 会在 stderr 打升级提示**，解析 evaluate 输出时必须剥掉，否则状态判断会错。
+- **豆包登录态与实例绑定**：换浏览器/profile 就失效，`bsk browsers` 里显示"登录"按钮即未登录。
+- **聊天回复的 DOM 位置**：`[data-testid="message_text_content"]`，数组最后一条就是 AI 回复；
+  `document.body.innerText` 拿不到（主区域被 CSS 隐藏/虚拟滚动），必须按 testid 取。
+  生成结束的判断是"最后一条文本连续 2 次轮询无变化"，不能依赖停止按钮（豆包没给它 aria-label）。
+- **超长提示词会让豆包静默卡死**：不报错、不回复，只能等超时。务必靠压缩限制长度。
+
+### 混元（元宝）专有坑
+
+- **输入框是 Quill 富文本** `.ql-editor`：必须用 CDP `Input.insertText` 真实输入；
+  改 innerHTML / execCommand 都不会触发 Quill 状态，发送键一直灰着。
+- **「AI 生图」点一下就消失**：`button[aria-label="AI 生图"]` 开启后会从工具栏消失，
+  换成芯片条（`Hy Image3.5 preview` / `比例`）。所以"按钮消失"才是开启成功的标志。
+- **结果可能折叠成过程列表**：`.hyc-card-box-process-list__content__header-wrapper`
+  的 `data-status="false"` 表示折叠，**必须先 click 展开**，否则等多久都是 0 张图。
+- **原图在 `data-origin-url`**：`img.src` 是 533×400 缩略 webp，`data-download-url` 也是缩略图；
+  只有 `[data-origin-url]` 是原图（PNG，1~4 MB）。扣掉 `imageMogr2` 也没用，路径本身就是缩略图。
+- **一次出 4 张**，`n` 取前 n 张；要更多就多发几轮。
+- **偶发「网络异常，请稍后重试」**：元宝自己会重试一次，轮询要耐心；4 张卡片全是骨架才算真失败。
+

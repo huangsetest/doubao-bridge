@@ -1,0 +1,29 @@
+# 运行时产物（体积大、可重建）
+images/
+_jm_out/
+_xyqcli/
+_qwv_samples/
+__pycache__/
+*.pyc
+
+# 日志 / 进程文件
+*.log
+*.pid
+
+# 临时探测脚本与截图（开发时留下的，不进仓库）
+_*.py
+_*.png
+_*.jpg
+_*.jpeg
+_*.mp4
+_*.json
+_*.txt
+
+# 备份文件
+*.bak-*
+*.orig
+
+# 敏感信息
+.env
+*.token
+cookies*.json
