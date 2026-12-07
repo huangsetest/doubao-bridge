@@ -265,6 +265,20 @@ H3-Highspeed 改时长（2~30s）价格不变，仍是 35。余额不足时 LibT
 3. 节点常被右侧聊天面板挡住或滚出视口，**坐标点击会落空**；入口按钮、
    建议按钮、「上传」/「本地上传」一律用带 `userGesture` 的 JS `.click()`。
 
+### 本机 skill：`libtv-gen`
+
+`skills/libtv-gen/` 是给 WorkBuddy 用的技能包（本机同时装在
+`C:\Users\Administrator\.workbuddy-ai\skills\libtv-gen\`）。它把「怎么用桥接出图出视频」
+和「改驱动前必须知道的坑」固化下来，下次不用重新试错。
+
+```bash
+python skills/libtv-gen/scripts/libtv.py health          # 桥接 + libtv 登录态
+python skills/libtv-gen/scripts/libtv.py image  --prompt "水彩插画，古着店门口" --ref 角色.png --out ./out
+python skills/libtv-gen/scripts/libtv.py video  --prompt "参考图中角色，缓缓转身" --ref 角色.png --out ./out
+```
+
+细节（选择器、顺序、三条硬约束、各模型价格）在 `skills/libtv-gen/references/chat-sop.md`。
+
 ### 以后新增模型的标准流程（每次都照做）
 
 1. 用 CDP 探测站点：登录态、创作入口、节点/建议按钮、真实 file input、结果 URL。
