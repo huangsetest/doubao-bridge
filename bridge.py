@@ -45,6 +45,7 @@ import rhai_video_driver
 import vidu_driver
 import libtv_driver
 import elevenlabs_driver
+import xiangongyun_video_driver
 import qwen_driver
 import wan_driver
 import wan27_driver
@@ -643,9 +644,11 @@ VIDEO_ENGINES = ("jimeng", "qianwen", "doubao", "hunyuan", "xiaoyunque")
 VIDEO_LABEL = {"jimeng": "即梦", "qianwen": "千问", "doubao": "豆包",
                "hunyuan": "元宝", "xiaoyunque": "小云雀", "kling": "可灵",
                "runowVideo": "Runow", "rhaiVideo": "Runow国际站",
-               "viduVideo": "Vidu", "libtvVideo": "LibTV"}
+               "viduVideo": "Vidu", "libtvVideo": "LibTV",
+               "xiangongyunVideo": "仙宫云H3"}
 VIDEO_ORDER = ("jimeng", "qianwen", "doubao", "hunyuan", "xiaoyunque",
-               "kling", "runowVideo", "rhaiVideo", "viduVideo", "libtvVideo")
+               "kling", "runowVideo", "rhaiVideo", "viduVideo", "libtvVideo",
+               "xiangongyunVideo")
 
 
 def save_video(data, ext, engine):
@@ -824,7 +827,24 @@ def generate_libtv_video(prompt, images=None, duration=5, ratio="16:9",
     return _video_urls(out, "libtvVideo")
 
 
+def generate_xiangongyun_video(prompt, images=None, duration=5, ratio="9:16",
+                               resolution="480P"):
+    """仙宫云 MiniMax H3：经 8189 云桥到云端 RTX 4090，音画同生（mp4 带音轨）。
+    空闲 5 分钟自动释放实例（由云桥 config.yaml 的 idle_timeout 控制）。"""
+    p = _video_prompt(prompt)
+    refs = _materialize_refs(images, limit=1) if images else []
+    with GEN_LOCK:
+        # 云桥 8189 同一时刻只能跑一个云端任务，GEN_LOCK 串行化避免抢卡冲突
+        outs = xiangongyun_video_driver.generate_video(
+            p, refs=refs or None, duration=duration, ratio=ratio,
+            resolution=resolution,
+            timeout=int(os.environ.get("XIANGONGYUN_VIDEO_TIMEOUT", "1200")),
+            log=log)
+    return _video_urls(outs, "xiangongyunVideo")
+
+
 VIDEO_FUNCS = {
+    "xiangongyunVideo": generate_xiangongyun_video,
     "jimeng": generate_jimeng_video,
     "qianwen": generate_qianwen_video,
     "doubao": generate_doubao_video,
@@ -841,6 +861,8 @@ VIDEO_FUNCS = {
 def video_engine_of(model):
     """把 model 名映射成视频引擎；认不出返回空串。"""
     m = (model or "").lower()
+    if "xiangongyun" in m or "仙宫云" in m or "xg-h3" in m:
+        return "xiangongyunVideo"
     if "libtv" in m:
         return "libtvVideo"
     if "vidu" in m:
@@ -1618,6 +1640,8 @@ class Handler(BaseHTTPRequestHandler):
                      "description": "LibTV 画布首帧生成视频（默认 Happy Horse 1.0，按页面显示积分计费）"},
                     {"id": "elevenlabs-tts", "object": "model", "owned_by": "elevenlabs.io",
                      "description": "ElevenLabs 语音合成（网页登录态取凭据，29 个内置音色，mp3）"},
+                    {"id": "xiangongyun-video", "object": "model", "owned_by": "xiangongyun.com",
+                     "description": "仙宫云 MiniMax H3 视频（8189 云桥→云端 RTX 4090，音画同生 mp4，空闲5分钟释放）"},
                     {"id": "doubao-web", "object": "model", "owned_by": "doubao-web"},
                 ],
             })
@@ -1644,7 +1668,8 @@ class Handler(BaseHTTPRequestHandler):
                   "rhai": rhai_ready(), "vidu": vidu_ready(), "libtv": libtv_ready(),
                   "hunyuan": hunyuan_ready(),
                   "jimeng": jimeng_ready(), "baidu": baidu_ready(), "wan27": wan27_ready(),
-                  "elevenlabs": elevenlabs_ready()}
+                  "elevenlabs": elevenlabs_ready(),
+                  "xiangongyun": xiangongyun_video_driver.ready()}
             try:
                 st["daemon"] = daemon_ready(cached_only=True)
             except Exception:  # noqa: BLE001
