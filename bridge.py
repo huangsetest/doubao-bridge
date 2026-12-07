@@ -761,7 +761,7 @@ def generate_xiaoyunque_video(prompt, images=None, duration=5, ratio="9:16",
                               resolution="720P"):
     """小云雀视频：Agent 对话式（CLI 需会员，走网页）。"""
     p = _video_prompt(prompt)
-    refs = _materialize_refs(images, limit=1) if images else []
+    refs = _materialize_refs(images, limit=4) if images else []
     with GEN_LOCK:
         outs = xiaoyunque_video_driver.generate_video(
             p, refs=refs or None, duration=duration, ratio=ratio,

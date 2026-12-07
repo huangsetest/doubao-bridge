@@ -73,7 +73,7 @@ export default {
       id: "xiaoyunque-video",
       label: "小云雀视频（Agent 对话式）",
       type: "video",
-      mode: ["text", "singleImage"],
+      mode: ["text", "singleImage", "multiImage", "startEndRequired"],
       imageRatios: ["9:16", "16:9", "1:1"],
       durationResolutionMap: [{ duration: [5, 10], resolution: ["720P"] }],
     },
@@ -85,7 +85,7 @@ export default {
     const frames: string[] = [];
     if (request.firstFrame) frames.push(await toDataUrl(this, request.firstFrame));
     if (request.lastFrame) frames.push(await toDataUrl(this, request.lastFrame));
-    for (const image of (request.images ?? []).slice(0, 1 - frames.length)) {
+    for (const image of (request.images ?? []).slice(0, 4 - frames.length)) {
       frames.push(await toDataUrl(this, image));
     }
 
