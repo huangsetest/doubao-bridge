@@ -410,13 +410,29 @@ def _chat_mode(tab):
       return e?(e.innerText||'').trim():''""") or ""
 
 
-def _chat_model(tab):
+def _chat_model_idx(tab):
+    """模型 chip 的下标：紧跟在「创作模式」按钮后面那个（视频/图片模式都一样）。"""
     return _composer(tab, r"""
       const bs=[..._n.querySelectorAll('button')];
-      const i=bs.findIndex(x=>/^(文生视频|图生视频|全能参考|首尾帧)$/.test((x.innerText||'').trim()));
-      for(let j=i-1;j>=0;j--){const t=(bs[j].innerText||'').trim();
-        if(t&&!/^(视频生成|图片生成|Agent)$/.test(t))return t}
-      return ''""") or ""
+      const i=bs.findIndex(x=>x.getAttribute('aria-label')==='创作模式');
+      return i>=0&&bs[i+1]?String(i+1):''""") or ""
+
+
+def _chat_model(tab):
+    idx = _chat_model_idx(tab)
+    if not idx:
+        return ""
+    return _composer(tab, r"""
+      const e=[..._n.querySelectorAll('button')][%s];
+      return e?(e.innerText||'').trim():''""" % idx) or ""
+
+
+def _chat_has_mode_chip(tab):
+    """图片生成模式没有子模式 chip；视频生成才有（文生视频/图生视频…）。"""
+    return bool(_composer(tab, r"""
+      const e=[..._n.querySelectorAll('button')]
+        .find(x=>/^(文生视频|图生视频|全能参考|首尾帧)$/.test((x.innerText||'').trim()));
+      return e?'1':''"""))
 
 
 def _chat_cost(tab):
@@ -484,28 +500,52 @@ def _chat_tab(fresh=True):
     raise RuntimeError("LibTV 对话页没加载出输入框（检查登录态）")
 
 
-def _chat_enter_video(tab, log):
-    """创作模式 -> 视频生成。"""
+def _wait_true(tab, expr, tries=12, interval=0.7):
+    """轮询一个 JS 布尔表达式，直到为真。"""
+    for _ in range(tries):
+        try:
+            if tab.eval(expr):
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+        time.sleep(interval)
+    return False
+
+
+def _chat_enter_mode(tab, mode, log):
+    """创作模式 -> 视频生成 / 图片生成 / Agent。菜单有动画，必须等它出来再点。"""
     cur = tab.eval("""(()=>{const b=document.querySelector('button[aria-label="创作模式"]');
       return b?(b.innerText||'').trim():''})()""") or ""
-    if cur == "视频生成":
+    if cur == mode:
         return
-    if not _tap(tab, """document.querySelector('button[aria-label="创作模式"]')""", 1.5):
-        raise RuntimeError("LibTV 对话页找不到「创作模式」按钮")
-    if not _tap(tab, """[...document.querySelectorAll('[role=menuitem]')]
-        .find(e=>(e.innerText||'').trim()==='视频生成')""", 3):
-        raise RuntimeError("LibTV 创作模式里没有「视频生成」")
-    log("  libtv：创作模式 -> 视频生成")
+    btn = """document.querySelector('button[aria-label="创作模式"]')"""
+    item = """[...document.querySelectorAll('[role=menuitem]')]
+      .filter(e=>(e.innerText||'').trim()===%s)
+      .filter(e=>e.getBoundingClientRect().width>0).pop()""" % json.dumps(mode)
+    seen = """(()=>{const es=[...document.querySelectorAll('[role=menuitem]')]
+      .filter(e=>(e.innerText||'').trim()===%s);
+      return es.length>0})()""" % json.dumps(mode)
+    for _ in range(3):
+        _tap(tab, btn, 1.0)
+        if _wait_true(tab, seen, tries=10, interval=0.6):
+            break
+        time.sleep(0.6)
+    else:
+        raise RuntimeError("LibTV 创作模式里没有「%s」（菜单没弹出）" % mode)
+    if not _tap(tab, item, 2.5):
+        raise RuntimeError("LibTV 创作模式「%s」点不中" % mode)
+    log("  libtv：创作模式 %s -> %s" % (cur or "?", mode))
+
+
+def _chat_enter_video(tab, log):
+    _chat_enter_mode(tab, "视频生成", log)
 
 
 def _chat_pick_model(tab, model, log):
     cur = _chat_model(tab)
     if not model or cur == model:
         return
-    chip = _composer(tab, r"""
-      const bs=[..._n.querySelectorAll('button')];
-      const i=bs.findIndex(x=>/^(文生视频|图生视频|全能参考|首尾帧)$/.test((x.innerText||'').trim()));
-      return i>0?String(i-1):''""")
+    chip = _chat_model_idx(tab)
     if not chip:
         raise RuntimeError("LibTV 对话页找不到模型 chip")
     idx = int(chip)
@@ -572,6 +612,9 @@ def _chat_set_mode(tab, want, log):
     item = """[...document.querySelectorAll('*')]
       .filter(e=>e.children.length===0&&(e.innerText||'').trim()===%s)
       .filter(e=>e.getBoundingClientRect().width>0).pop()""" % json.dumps(want)
+    _wait_true(tab, """(()=>{const es=[...document.querySelectorAll('*')]
+      .filter(e=>e.children.length===0&&(e.innerText||'').trim()===%s);
+      return es.length>0})()""" % json.dumps(want), tries=8, interval=0.5)
     if not _tap(tab, item, 2.5, scroll=True):
         raise RuntimeError("LibTV 视频模式里没有「%s」" % want)
     got = _chat_mode(tab)
@@ -581,6 +624,12 @@ def _chat_set_mode(tab, want, log):
     return True
 
 
+def _chat_text(tab):
+    """编辑器文本（去掉 ProseMirror 的零宽占位符 \\u200b）。"""
+    return (tab.eval("document.querySelector('.ChatRichInput-editor')?.innerText") or "")\
+        .replace("\u200b", "").strip()
+
+
 def _chat_clear(tab, log):
     """清空输入框。LibTV 会恢复上次草稿，草稿里可能带旧图片 chip，
     而 chip 就在编辑器内部——不清干净，后面上传的图会跟旧 chip 混在一起。"""
@@ -588,6 +637,7 @@ def _chat_clear(tab, log):
       if(!e)return 0;e.focus();return 1})()""")
     if not ok:
         raise RuntimeError("LibTV 对话页提示词框没找到")
+    txt = ""
     for attempt in range(3):
         for typ in ("keyDown", "keyUp"):
             tab.send("Input.dispatchKeyEvent", type=typ, key="a", code="KeyA",
@@ -596,8 +646,9 @@ def _chat_clear(tab, log):
             tab.send("Input.dispatchKeyEvent", type=typ, key="Backspace",
                      code="Backspace", windowsVirtualKeyCode=8, nativeVirtualKeyCode=8)
         time.sleep(0.7)
-        txt = tab.eval("document.querySelector('.ChatRichInput-editor')?.innerText") or ""
-        if not txt.strip() and not _chat_chips(tab):
+        txt = _chat_text(tab)
+        # 空段落里 ProseMirror 会留一个 \u200b，必须先剔掉再判空
+        if not txt and not _chat_chips(tab):
             log("  libtv：输入框已清空（草稿 / 旧图片 chip 已清）")
             return True
     raise RuntimeError("LibTV 输入框清不干净（text=%r chips=%s）"
@@ -614,7 +665,7 @@ def _chat_type(tab, prompt, log):
         raise RuntimeError("LibTV 对话页提示词框没找到")
     tab.send("Input.insertText", text=prompt[:1200])
     time.sleep(0.9)
-    txt = tab.eval("document.querySelector('.ChatRichInput-editor')?.innerText") or ""
+    txt = _chat_text(tab)
     if prompt[:6] not in txt:
         raise RuntimeError("LibTV 提示词没写进去")
     log("  libtv：提示词已填 %d 字" % len(prompt))
@@ -622,12 +673,17 @@ def _chat_type(tab, prompt, log):
 
 
 def _chat_send(tab, log):
+    # 写完提示词后发送按钮会短暂 disabled（编辑器还在提交），必须等它变可用
+    ready = _wait_true(tab, """(()=>{const b=document.querySelector('button[data-pc-send="true"]');
+      return !!(b&&!b.disabled)})()""", tries=16, interval=0.5)
     cost = _chat_cost(tab)
     # 发送后输入区会重置回默认模式（积分不足还会弹购买浮层），所以先记录再点
     mdl, md = _chat_model(tab), _chat_mode(tab)
     chips = _chat_chips(tab)
     log("  libtv：即将发送（对话创作，%s / %s，图片 %d 张），预计 %s 积分"
-        % (mdl or CHAT_MODEL, md or "?", len(chips), cost or "?"))
+        % (mdl or "?", md or "-", len(chips), cost or "?"))
+    if not ready:
+        raise RuntimeError("LibTV 对话页发送按钮不可用（提示词或附件未就绪）")
     sent = tab.eval("""(()=>{const b=document.querySelector('button[data-pc-send="true"]');
       if(!b||b.disabled)return 0;b.click();return 1})()""")
     if not sent:
@@ -714,14 +770,74 @@ def download(url):
     return urllib.request.urlopen(req, timeout=180).read()
 
 
+def _chat_wait_image(tab, before, timeout, log):
+    """等对话页出图：新出现的 img[src*="/sd-gen-save-img/"]。"""
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        try:
+            imgs = json.loads(tab.eval(r"""JSON.stringify([...document.querySelectorAll('img')]
+              .map(i=>i.getAttribute('src')||'')
+              .filter(s=>s.includes('/sd-gen-save-img/')))""") or "[]")
+        except Exception:  # noqa: BLE001
+            imgs = []
+        new = [u for u in imgs if u not in before]
+        if new:
+            log("  libtv：出图（%.0fs）" % (time.time() - t0))
+            return [new[-1].split("?")[0]]
+        try:
+            txt = tab.eval("document.body.innerText") or ""
+        except Exception:  # noqa: BLE001
+            txt = ""
+        if any(k in txt for k in ("积分有效期规则", "如何获取更多积分", "积分返还规则",
+                                  "会员&积分")):
+            raise RuntimeError("LibTV 积分不足（余额不够本次生成，已弹出会员/购买浮层）")
+        low = txt[-1200:]
+        for kw in ("积分不足", "余额不足", "生成失败", "内容违规", "敏感"):
+            if kw in low:
+                i = low.find(kw)
+                raise RuntimeError("LibTV 生图失败：%s" % re.sub(r"\s+", " ", low[i:i + 120]))
+        time.sleep(4)
+    raise RuntimeError("LibTV 对话页生图超时（%ds）" % timeout)
+
+
+def generate_image_chat(prompt, refs=None, ratio="16:9", resolution="2K",
+                        timeout=600, log=print):
+    """LibTV 对话创作「图片生成」。带参考图即图生图（默认 Seedream 5.5，约 5~6 积分）。
+
+    图片生成模式没有子模式 chip，图生图由「是否附图」自动决定，
+    所以顺序只需：清草稿 -> 传图 -> 追加写词 -> 发送。
+    """
+    tab = _chat_tab(fresh=True)
+    _chat_enter_mode(tab, "图片生成", log)
+    _chat_clear(tab, log)
+    try:
+        before = set(json.loads(tab.eval(r"""JSON.stringify([...document.querySelectorAll('img')]
+          .map(i=>i.getAttribute('src')||'')
+          .filter(s=>s.includes('/sd-gen-save-img/')))""") or "[]"))
+    except Exception:  # noqa: BLE001
+        before = set()
+    n = _chat_upload(tab, refs or [], log)
+    _chat_type(tab, prompt, log)
+    if n:
+        left = len(_chat_chips(tab))
+        if left < n:
+            raise RuntimeError("LibTV 图片 chip 丢了（%d -> %d），图生图不成立" % (n, left))
+    _chat_send(tab, log)
+    return _chat_wait_image(tab, before, timeout, log)
+
+
 def generate_image(prompt, refs=None, ratio="16:9", resolution="2K",
                    timeout=600, log=print):
-    tab = _new_canvas("image", log)
-    sel = _open_node(tab, "image", log)
-    _upload(tab, sel, refs or [], log)
-    _fill(tab, sel, prompt, log)
-    _submit(tab, sel, log)
-    return _wait_image(tab, sel, timeout, log)
+    """默认走「对话创作 → 图片生成」（不碰画布）；LIBTV_IMAGE_PATH=canvas 可回退。"""
+    if os.environ.get("LIBTV_IMAGE_PATH", "chat").lower() == "canvas":
+        tab = _new_canvas("image", log)
+        sel = _open_node(tab, "image", log)
+        _upload(tab, sel, refs or [], log)
+        _fill(tab, sel, prompt, log)
+        _submit(tab, sel, log)
+        return _wait_image(tab, sel, timeout, log)
+    return generate_image_chat(prompt, refs=refs, ratio=ratio,
+                               resolution=resolution, timeout=timeout, log=log)
 
 
 def generate_video(prompt, refs=None, duration=5, ratio="16:9",

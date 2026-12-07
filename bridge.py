@@ -1156,7 +1156,8 @@ def libtv_ready():
 
 
 def generate_libtv_images(prompt, n=1, images=None):
-    """LibTV 参考生图：libtv.com 画布「图生图」，参考图直挂不弹文件面板。"""
+    """LibTV 参考生图：走 libtv.com「对话创作 → 图片生成」（Seedream 5.5，约 5~6 积分）。
+    附图即图生图；图片直塞隐藏 input，不弹文件面板，也不碰画布。"""
     prompt = clean_prompt(prompt, limit=1200)
     refs = _materialize_refs(images, limit=3)
     m = RATIO_RE.search(prompt)

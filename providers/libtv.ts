@@ -58,14 +58,15 @@ export default {
   label: "LibTV 生图（浏览器直连）",
   icon: "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTYiIGZpbGw9IiMxMTI3NjAiLz48cGF0aCBkPSJNMTggMjBoMjh2MjRIMTh6IiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmYiIHN0cm9rZS13aWR0aD0iNCIvPjwvc3ZnPg==",
   version,
-  readme: `用本机已登录的 LibTV 网页出图（libtv.com → AI 创作 → 图片生成 → 图生图）。
- 需要桥接服务运行（127.0.0.1:8095），并保持夸克里 libtv.com 登录。
- 参考图直接挂到画布节点，不弹系统文件面板。默认 Lib Image 2.5 Pro，2K，约 15 积分/张。`,
+  readme: `用本机已登录的 LibTV 网页出图（libtv.com → 对话创作 → 创作模式「图片生成」）。
+ 需要桥接服务运行（127.0.0.1:8095），并保持 Chrome 里 libtv.com 登录。
+ 默认 Seedream 5.5，2K，约 5~6 积分/张；附图即图生图（图片生成模式没有单独子模式开关）。
+ 图片直塞隐藏 input，不弹系统文件面板，也不碰画布。`,
   rules,
   models: [
     {
       id: "libtv-image",
-      label: "LibTV 图生图（2K）",
+      label: "LibTV 生图（对话创作 · 2K）",
       type: "image",
       mode: ["text", "singleImage", "multiImage"],
       imageRatios: ["16:9", "9:16", "1:1", "4:3", "3:4"],
