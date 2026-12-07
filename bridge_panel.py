@@ -209,7 +209,7 @@ class Panel:
         head.pack(fill="x", padx=18, pady=(16, 8))
         tk.Label(head, text="豆包桥接服务", bg=C_BG, fg=C_TEXT,
                  font=self.f_h1).pack(anchor="w")
-        tk.Label(head, text="Toonflow 生图/生视频走本机 127.0.0.1:8095",
+        tk.Label(head, text="Toonflow 生图/生视频/语音走本机 127.0.0.1:8095",
                  bg=C_BG, fg=C_MUTED, font=self.f_small).pack(anchor="w", pady=(2, 0))
 
         card = tk.Frame(self.root, bg=C_CARD, highlightbackground=C_LINE,

@@ -42,6 +42,7 @@ import runow_video_driver
 import rhai_video_driver
 import vidu_driver
 import libtv_driver
+import elevenlabs_driver
 import qwen_driver
 import wan_driver
 import wan27_driver
@@ -902,6 +903,54 @@ def video_ready():
     return st
 
 
+# ---------------------------------------------------------------- 语音合成
+
+# ElevenLabs 输出格式（ElevenLabs 原生命名 → 扩展名）
+AUDIO_FORMATS = {
+    "mp3_44100_128": ("mp3", "audio/mpeg"),
+    "mp3_44100_192": ("mp3", "audio/mpeg"),
+    "mp3_22050_32": ("mp3", "audio/mpeg"),
+    "pcm_44100": ("pcm", "audio/pcm"),
+    "ulaw_8000": ("ulaw", "audio/basic"),
+}
+AUDIO_DEFAULT_FORMAT = os.environ.get("ELEVENLABS_FORMAT", "mp3_44100_128")
+
+
+def save_audio(data, ext, engine="elevenlabs"):
+    """把音频字节落盘到静态目录，返回文件名。"""
+    ext = (ext or "mp3").lstrip(".")
+    name = "%s_%s_%s.%s" % (engine, time.strftime("%Y%m%d_%H%M%S"),
+                            uuid.uuid4().hex[:6], ext)
+    (IMAGE_DIR / name).write_bytes(data)
+    return name
+
+
+def generate_elevenlabs_speech(text, voice=None, model=None, output_format=None,
+                               stability=None, similarity=None):
+    """ElevenLabs 语音合成，返回 (文件名, 字节数, mime)。"""
+    fmt = (output_format or AUDIO_DEFAULT_FORMAT).strip()
+    if fmt not in AUDIO_FORMATS:
+        raise RuntimeError("ElevenLabs 不支持输出格式 %s，可选：%s"
+                           % (fmt, "、".join(AUDIO_FORMATS)))
+    ext, mime = AUDIO_FORMATS[fmt]
+    data = elevenlabs_driver.generate_speech(
+        text, voice=voice, model=model, stability=stability, similarity=similarity,
+        output_format=fmt, timeout=180, log=log)
+    name = save_audio(data, ext)
+    log("ElevenLabs 语音 saved %s (%.2f MB)" % (name, len(data) / 1048576.0))
+    return name, len(data), mime
+
+
+def elevenlabs_ready():
+    """检查 ElevenLabs 是否可用：能否拿到 token + 音色列表。"""
+    try:
+        token = elevenlabs_driver.access_token()
+        voices = elevenlabs_driver.list_voices(token=token)
+        return {"cdp": True, "token": len(token), "voices": len(voices)}
+    except Exception as e:  # noqa: BLE001
+        return {"cdp": False, "error": str(e)}
+
+
 def baidu_ready():
     try:
         return baidu_driver.ready()
@@ -1523,6 +1572,8 @@ class Handler(BaseHTTPRequestHandler):
                      "description": "Vidu 图生/文生视频（生成前检查免费积分）"},
                     {"id": "libtv-video", "object": "model", "owned_by": "libtv.com",
                      "description": "LibTV 画布首帧生成视频（默认 Happy Horse 1.0，按页面显示积分计费）"},
+                    {"id": "elevenlabs-tts", "object": "model", "owned_by": "elevenlabs.io",
+                     "description": "ElevenLabs 语音合成（网页登录态取凭据，22 个内置音色，mp3）"},
                     {"id": "doubao-web", "object": "model", "owned_by": "doubao-web"},
                 ],
             })
@@ -1530,7 +1581,8 @@ class Handler(BaseHTTPRequestHandler):
             st = {"order": list(AUTO_ORDER), "wan": wan_ready(), "runow": runow_ready(),
                   "rhai": rhai_ready(), "vidu": vidu_ready(), "libtv": libtv_ready(),
                   "hunyuan": hunyuan_ready(),
-                  "jimeng": jimeng_ready(), "baidu": baidu_ready(), "wan27": wan27_ready()}
+                  "jimeng": jimeng_ready(), "baidu": baidu_ready(), "wan27": wan27_ready(),
+                  "elevenlabs": elevenlabs_ready()}
             try:
                 st["daemon"] = daemon_ready(cached_only=True)
             except Exception:  # noqa: BLE001
@@ -1544,7 +1596,9 @@ class Handler(BaseHTTPRequestHandler):
             ext = path.suffix.lower()
             ctype = {".mp4": "video/mp4", ".webm": "video/webm",
                      ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-                     ".webp": "image/webp"}.get(ext, "image/png")
+                     ".webp": "image/webp", ".mp3": "audio/mpeg",
+                     ".pcm": "audio/pcm", ".ulaw": "audio/basic",
+                     ".wav": "audio/wav"}.get(ext, "image/png")
             return self._send(200, path.read_bytes(), ctype)
         return self._send(404, {"error": "not found"})
 
@@ -1553,6 +1607,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._handle_chat()
         if self.path in ("/v1/videos/generations", "/videos/generations"):
             return self._handle_video()
+        if self.path in ("/v1/audio/speech", "/audio/speech",
+                         "/v1/audio/generations", "/audio/generations"):
+            return self._handle_audio()
         if self.path not in ("/v1/images/generations", "/images/generations"):
             return self._send(404, {"error": "not found"})
         try:
@@ -1610,6 +1667,80 @@ class Handler(BaseHTTPRequestHandler):
             "engine_label": ENGINE_LABEL.get(engine, engine),
             "attempt": attempt,
             "data": [{"url": u, "revised_prompt": prompt} for u in urls],
+        })
+
+    def _handle_audio(self):
+        """语音合成。
+
+        POST /v1/audio/speech        —— OpenAI 风格，直接返回音频字节
+          {"model":"elevenlabs-tts","input":"要读的文字","voice":"George",
+           "response_format":"mp3","speed":1.0}
+          → 200 audio/mpeg（原始字节）
+
+        POST /v1/audio/generations   —— 返回 JSON，带可下载 URL
+          {"model":"elevenlabs-tts","prompt":"要读的文字","voice":"George"}
+          → {"data":[{"url":"http://127.0.0.1:8095/files/elevenlabs_xxx.mp3"}]}
+        """
+        raw = self.path in ("/v1/audio/speech", "/audio/speech")
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(length) or b"{}")
+        except Exception as e:  # noqa: BLE001
+            return self._send(400, {"error": {"message": "invalid json: %s" % e}})
+
+        text = (body.get("input") or body.get("text") or body.get("prompt") or "").strip()
+        if not text:
+            return self._send(400, {"error": {"message": "input 不能为空"}})
+
+        voice = (body.get("voice") or "").strip() or None
+        model = (body.get("model") or "").strip()
+        if model and "elevenlabs" not in model.lower() and model.lower() != "auto":
+            return self._send(400, {"error": {
+                "message": "桥接目前只支持 elevenlabs-tts，收到 %s" % model}})
+
+        # ElevenLabs 经典 TTS 没有语速/音量/音调参数，明确拒绝而不是静默丢掉
+        for key, base in (("speed", 1.0), ("volume", 0), ("pitch", 0)):
+            v = body.get(key)
+            if v is None:
+                continue
+            try:
+                fv = float(v)
+            except (TypeError, ValueError):
+                return self._send(400, {"error": {
+                    "message": "%s 必须是数字" % key}})
+            if abs(fv - base) > 1e-6:
+                return self._send(400, {"error": {
+                    "message": "ElevenLabs 暂不支持 %s=%s（只支持语速 1、音量 0、音调 0）"
+                               % (key, v)}})
+
+        fmt = (body.get("response_format") or body.get("format")
+               or AUDIO_DEFAULT_FORMAT).strip()
+        # OpenAI 风格的 response_format 映射到 ElevenLabs 原生 output_format
+        fmt = {"mp3": "mp3_44100_128", "pcm": "pcm_44100",
+               "ulaw": "ulaw_8000"}.get(fmt.lower(), fmt)
+
+        stability = body.get("stability")
+        similarity = body.get("similarity")
+
+        try:
+            name, size, mime = generate_elevenlabs_speech(
+                text, voice=voice, model=None, output_format=fmt,
+                stability=stability, similarity=similarity)
+        except Exception as e:  # noqa: BLE001
+            log("语音合成失败: %s" % e)
+            return self._send(502, {"error": {"message": str(e)}})
+
+        url = "http://127.0.0.1:%d/files/%s" % (PORT, name)
+        if raw:
+            return self._send(200, (IMAGE_DIR / name).read_bytes(), mime)
+        return self._send(200, {
+            "created": int(time.time()),
+            "model": "elevenlabs-tts",
+            "engine": "elevenlabs",
+            "engine_label": "ElevenLabs",
+            "format": fmt,
+            "size": size,
+            "data": [{"url": url}],
         })
 
     def _handle_video(self):

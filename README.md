@@ -83,6 +83,9 @@ curl http://127.0.0.1:8095/v1/engines
 | `hunyuan_driver.py` | 元宝（混元）生图驱动，CDP 直连 |
 | `jimeng_driver.py` | 即梦生图驱动，CDP 直连 |
 | `baidu_driver.py` | 百度文心生图驱动，CDP 直连 |
+| `vidu_driver.py` | Vidu 文生图 / 图生视频驱动，CDP 直连 |
+| `libtv_driver.py` | LibTV 对话创作生图 / 生视频驱动，CDP 直连 |
+| `elevenlabs_driver.py` | ElevenLabs 语音合成驱动（网页登录态取 token + 官方 REST 出 mp3） |
 | `quark_cdp.py` | 极简 CDP 客户端 + 端口自动发现 |
 | `_make_providers.py` | 生成 Toonflow 的 `data/providers/*.ts` 适配器（万相/RunningHub/即梦/百度/元宝/wan27） |
 | `启动夸克-调试模式.cmd` | 带 9336 调试端口启动夸克 |
@@ -113,6 +116,12 @@ curl -X POST http://127.0.0.1:8095/v1/images/generations \
 curl -N -X POST http://127.0.0.1:8095/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{"model":"doubao-web","messages":[{"role":"user","content":"你好"}],"stream":true}'
+
+# 语音合成（ElevenLabs）
+curl -X POST http://127.0.0.1:8095/v1/audio/speech \
+  -H "Content-Type: application/json" \
+  -d '{"model":"elevenlabs-tts","input":"要读的文字","voice":"George"}'
+# -> 200 audio/mpeg（原始 mp3 字节）
 
 curl http://127.0.0.1:8095/health
 curl http://127.0.0.1:8095/v1/models
@@ -265,8 +274,55 @@ H3-Highspeed 改时长（2~30s）价格不变，仍是 35。余额不足时 LibT
 3. 节点常被右侧聊天面板挡住或滚出视口，**坐标点击会落空**；入口按钮、
    建议按钮、「上传」/「本地上传」一律用带 `userGesture` 的 JS `.click()`。
 
-### 本机 skill：`libtv-gen`
+### ElevenLabs 语音合成：网页登录态取凭据，不用手填 API Key
 
+Toonflow 的「媒体模型」里现在有 **音频** 供应商 `elevenlabs.ts`，
+模型 `elevenlabs-tts`，内置 22 个官方音色，输出 mp3。
+
+链路是：**浏览器 localStorage → 桥接 → 官方 REST → mp3**。
+
+1. `elevenlabs_driver.py` 通过 CDP 在已登录 `elevenlabs.io` 的标签页里读
+   `firebase:authUser:...` 的 `stsTokenManager.accessToken`（约 1 小时过期，
+   过期后驱动会自动重读一次再重试）。
+2. `GET /v1/voices` 拿到 premade 音色列表（21 个），做「名字 → voice_id」映射；
+   网页上当前选中的音色/模型也从 `xi:selected-voice-id` / `xi:selected-model-id` 读。
+3. `POST /v1/text-to-speech/{voice_id}?output_format=mp3_44100_128` 直接出 mp3 字节。
+
+> 为什么不在网页上点「Generate speech」：网页打的是
+> `POST /v1/text-to-dialogue/stream?`，**CDP 的 `Network.getResponseBody` 读不了流式响应**
+> （body 已被消费），所以改成「取同一份凭据在 Python 侧重放同一个 POST」，实测可直出 mp3。
+
+接口（两个都实测过）：
+
+```bash
+# OpenAI 风格：直接返回音频字节
+curl -X POST http://127.0.0.1:8095/v1/audio/speech \
+  -H "Content-Type: application/json" \
+  -d '{"model":"elevenlabs-tts","input":"要读的文字","voice":"George","response_format":"mp3"}'
+# -> 200 audio/mpeg（原始 mp3 字节）
+
+# JSON 风格：返回可下载 URL
+curl -X POST http://127.0.0.1:8095/v1/audio/generations \
+  -H "Content-Type: application/json" \
+  -d '{"model":"elevenlabs-tts","prompt":"要读的文字","voice":"JBFqnCBsd6RMkjVDRZzb"}'
+# -> {"data":[{"url":"http://127.0.0.1:8095/files/elevenlabs_20261207_143012_ab12cd.mp3"}]}
+```
+
+实测（2026-12-07）：
+
+| 项 | 结果 |
+|---|---|
+| `/v1/audio/speech` | HTTP 200，audio/mpeg，84 470 字节，14.4 s |
+| `/v1/audio/generations` | HTTP 200，返回 URL，下载 47 272 字节 |
+| ffprobe 校验 | mp3 / 44 100 Hz / 单声道 / 5.2 s / 129 953 bps |
+| Toonflow `api/providers/debug/run` | 走完整供应商链路，assets 返回 `mediaType:"audio"` |
+| 音色 | `GET /v1/voices` 返回 21 个 premade；另加 Rachel（`21m00Tcm4TlvDq8ikWAM`）共 22 个 |
+
+**已知边界**：ElevenLabs 经典 TTS **没有语速 / 音量 / 音调参数**。
+桥接和 provider 都会显式拒绝非默认值（`speed≠1` / `volume≠0` / `pitch≠0` → 400 / 抛错），
+不静默丢弃。单次文本上限 4500 字，超了截断。
+
+### 本机 skill：`libtv-gen`
 `skills/libtv-gen/` 是给 WorkBuddy 用的技能包（本机同时装在
 `C:\Users\Administrator\.workbuddy-ai\skills\libtv-gen\`）。它把「怎么用桥接出图出视频」
 和「改驱动前必须知道的坑」固化下来，下次不用重新试错。
@@ -285,8 +341,14 @@ python skills/libtv-gen/scripts/libtv.py video  --prompt "参考图中角色，�
 2. 写独立 `xxx_driver.py`，只做「进创作入口（画布或对话页）→ 挂参考图 → 填提示词 → 提交 → 取结果」。
 3. 在 `bridge.py` 注册：import、`VIDEO_LABEL/VIDEO_ORDER/VIDEO_FUNCS` 或
    `ENGINES/ENGINE_LABEL/REF_CAPABLE/ENGINE_LABEL/路由分支`、`/v1/models`、`/v1/engines`。
+   语音类再加 `AUDIO_FORMATS` + `/v1/audio/speech`（OpenAI 风格直接回字节）
+   和 `/v1/audio/generations`（回 JSON + 文件 URL），静态目录的 content-type 别忘了加 `.mp3`。
 4. 写 Toonflow provider：文件名和 `id` 必须 camelCase（如 `libtvVideo.ts`），
    同时复制到本机 `data/providers/` 和仓库 `providers/`。
+   - 音频模型写 `type: "audio"`，音色用 `voices: [{title, voice}]`，
+     **必须直接写成 JSON 字面量**——宿主的 AST 校验只认字面量，
+     写成 `voices: VOICES`（顶层 const）会被拒：
+     「供应商元数据和 models 必须直接使用字面量」。
 5. **端到端实测**：经 HTTP `/v1/images/generations` 或 `/v1/videos/generations`
    跑一次，拿到真实文件 URL；不成功要在 README 注明「未验证」。
 6. 更新 exe（PyInstaller 重打包 `bridge_panel.py`），重启桥使新模块生效。
