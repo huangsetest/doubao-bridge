@@ -1778,7 +1778,7 @@ class Handler(BaseHTTPRequestHandler):
         fmt = (body.get("response_format") or body.get("format")
                or AUDIO_DEFAULT_FORMAT).strip()
         # OpenAI 风格的 response_format 映射到 ElevenLabs 原生 output_format
-        # wav 由桥接层用 pcm_44100 取裸流后本地封装，ElevenLabs 原生不支持 wav
+        # ElevenLabs 原生不产 wav：桥接取 mp3_44100_128 后用本机 ffmpeg 转 wav
         fmt = {"mp3": "mp3_44100_128", "pcm": "pcm_44100",
                "ulaw": "ulaw_8000", "wav": "wav", "wav_8000": "wav_8000"}.get(fmt.lower(), fmt)
 
