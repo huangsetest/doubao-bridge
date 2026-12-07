@@ -206,7 +206,7 @@ taskkill /PID <pid> /F
 
 重启 Toonflow 后，在图片/视频节点的模型下拉里即可看到新模型。
 
-当前 `providers/` 共 **20 个 `.ts`**，与本机
+当前 `providers/` 共 **19 个 `.ts`**，与本机
 `%LOCALAPPDATA%\local.toonflow.desktop\stable\data\providers\` 一一对应。
 其中 `qianwen.ts` / `reelbox.ts` 是后来补进去的，v1.1.0 Release 的
 Source code 压缩包里没有这两个；`main` 分支已包含。
