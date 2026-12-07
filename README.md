@@ -202,25 +202,31 @@ taskkill /PID <pid> /F
 
 LibTV 的视频走 `/agent` 对话页，**完全不碰画布**（画布那套 `_open_node/_upload` 只留给生图）。
 
-固定顺序（**反了不生效**，实测过）：
+固定顺序（**三步顺序都不能错**，全部实测过）：
 
 1. 打开 `https://www.libtv.com/agent`（默认是 Agent 模式）。
 2. 点 `button[aria-label="创作模式"]` → 「视频生成」。
 3. 模型 chip 选 `H3-Highspeed`（35 积分，支持文生/首尾帧/多模态参考，是最便宜且支持图生视频的）。
    模型列表里 H3-Highspeed 在视口下方，**必须先 `scrollIntoView` 再点**，否则坐标落在空白处。
-4. **先传图**：给 `input[type=file]`（`multiple` 且 `accept` 含 `video`）打 id，
-   直接 `DOM.setFileInputFiles`；不点任何按钮，也不弹系统面板。
-5. **再切模式**：点模式 chip →「图生视频」，配置会变成 `自适应 · 768P · 5s`。
-6. 提示词写 `.ChatRichInput-editor`（focus + `Input.insertText`），点 `button[data-pc-send="true"]`。
-7. 结果：`outerHTML` 里正则抓 `.mp4`，去掉 query 就是可下载文件（实测 200 `video/mp4`）。
+4. **先清空输入框**：LibTV 会恢复上次草稿，草稿里可能还带着上一轮的图片 chip。
+5. **上传图**：给 `input[type=file]`（`multiple` 且 `accept` 含 `video`）打 id，
+   直接 `DOM.setFileInputFiles`；不点任何按钮，也不弹系统面板。chip 会插进编辑器里。
+6. **追加写提示词**：把光标 `collapse(false)` 到末尾再 `Input.insertText`。
+7. **最后切模式**：点模式 chip →「图生视频」（写文字会把模式重置成文生视频，所以必须最后切）。
+8. 发送前断言 chip 还在；点 `button[data-pc-send="true"]`。
+9. 结果：`outerHTML` 里正则抓 `.mp4`，去掉 query 就是可下载文件（实测 200 `video/mp4`）。
+
+三个必须记住的坑：
+
+- **`Ctrl+A` 会连图片 chip 一起删掉**。chip 是编辑器内部的 `node-chatInlineTag`，
+  全选覆盖 = 图没了，于是「图生视频」退化成文生视频且毫无报错。提示词只能追加。
+- **写文字会把模式重置回「文生视频」**（`focus` / `Ctrl+A` 不会）。所以模式必须最后切。
+- **草稿会恢复**。不清空就直接传图，会出现「只传 1 张却显示 2 张」的假象。
 
 各模型单价（文生视频，实测读数）：`H3-Highspeed 35` < `2.0 Mini 40` < `MAGI-2 60`
 < `Wan 3.0 Prime 90` < `SD2.5(样片) 100` < `2.5 Flash 140`。
-H3-Highspeed 改时长（2~30s）价格不变，仍是 35。
-
-已实测：上传角色设定图 + 「参考图中男性角色，站在古着店门口，缓缓转身看向镜头」，
-54s 出片，首帧就是设定图里的深发男性 + 棕色皮衣 + 古着店门口
-（对比之前文生视频出的是白裙女子海边，证明参考图真的生效）。
+H3-Highspeed 改时长（2~30s）价格不变，仍是 35。余额不足时 LibTV 会盖一层会员/购买浮层
+（URL 不变，只能靠「积分有效期规则」「如何获取更多积分」这类特征词识别）。
 
 ### LibTV 画布上传参考图（生图）：绝对不能弹系统文件面板
 

@@ -427,12 +427,19 @@ def _chat_cost(tab):
 
 
 def _chat_chips(tab):
+    """附件 chip（图片1/图片2…）。同一个 chip 的文本在 DOM 里可能出现多次，必须去重。"""
     try:
-        return json.loads(tab.eval(r"""JSON.stringify([...document.querySelectorAll('*')]
+        raw = json.loads(tab.eval(r"""JSON.stringify([...document.querySelectorAll('*')]
           .filter(e=>e.children.length===0&&/^图片\d+$/.test((e.innerText||'').trim()))
           .map(e=>(e.innerText||'').trim()))""") or "[]")
     except Exception:  # noqa: BLE001
         return []
+    seen, out = set(), []
+    for x in raw:
+        if x not in seen:
+            seen.add(x)
+            out.append(x)
+    return out
 
 
 def _center(tab, expr, scroll=False):
@@ -574,26 +581,57 @@ def _chat_set_mode(tab, want, log):
     return True
 
 
-def _chat_send(tab, prompt, log):
+def _chat_clear(tab, log):
+    """清空输入框。LibTV 会恢复上次草稿，草稿里可能带旧图片 chip，
+    而 chip 就在编辑器内部——不清干净，后面上传的图会跟旧 chip 混在一起。"""
     ok = tab.eval("""(()=>{const e=document.querySelector('.ChatRichInput-editor');
       if(!e)return 0;e.focus();return 1})()""")
     if not ok:
         raise RuntimeError("LibTV 对话页提示词框没找到")
-    for typ in ("keyDown", "keyUp"):
-        tab.send("Input.dispatchKeyEvent", type=typ, key="a", code="KeyA",
-                 windowsVirtualKeyCode=65, nativeVirtualKeyCode=65, modifiers=2)
+    for attempt in range(3):
+        for typ in ("keyDown", "keyUp"):
+            tab.send("Input.dispatchKeyEvent", type=typ, key="a", code="KeyA",
+                     windowsVirtualKeyCode=65, nativeVirtualKeyCode=65, modifiers=2)
+        for typ in ("keyDown", "keyUp"):
+            tab.send("Input.dispatchKeyEvent", type=typ, key="Backspace",
+                     code="Backspace", windowsVirtualKeyCode=8, nativeVirtualKeyCode=8)
+        time.sleep(0.7)
+        txt = tab.eval("document.querySelector('.ChatRichInput-editor')?.innerText") or ""
+        if not txt.strip() and not _chat_chips(tab):
+            log("  libtv：输入框已清空（草稿 / 旧图片 chip 已清）")
+            return True
+    raise RuntimeError("LibTV 输入框清不干净（text=%r chips=%s）"
+                       % (txt[:40], _chat_chips(tab)))
+
+
+def _chat_type(tab, prompt, log):
+    """追加写提示词——绝对不能 Ctrl+A，否则会把编辑器里的图片 chip 一起删掉。"""
+    ok = tab.eval("""(()=>{const e=document.querySelector('.ChatRichInput-editor');
+      if(!e)return 0;e.focus();
+      const r=document.createRange();r.selectNodeContents(e);r.collapse(false);
+      const s=getSelection();s.removeAllRanges();s.addRange(r);return 1})()""")
+    if not ok:
+        raise RuntimeError("LibTV 对话页提示词框没找到")
     tab.send("Input.insertText", text=prompt[:1200])
     time.sleep(0.9)
-    typed = tab.eval("document.querySelector('.ChatRichInput-editor')?.innerText") or ""
-    if len(typed.strip()) < 2:
-        raise RuntimeError("LibTV 对话页提示词没写进去")
+    txt = tab.eval("document.querySelector('.ChatRichInput-editor')?.innerText") or ""
+    if prompt[:6] not in txt:
+        raise RuntimeError("LibTV 提示词没写进去")
+    log("  libtv：提示词已填 %d 字" % len(prompt))
+    return txt
+
+
+def _chat_send(tab, log):
     cost = _chat_cost(tab)
+    # 发送后输入区会重置回默认模式（积分不足还会弹购买浮层），所以先记录再点
+    mdl, md = _chat_model(tab), _chat_mode(tab)
+    chips = _chat_chips(tab)
+    log("  libtv：即将发送（对话创作，%s / %s，图片 %d 张），预计 %s 积分"
+        % (mdl or CHAT_MODEL, md or "?", len(chips), cost or "?"))
     sent = tab.eval("""(()=>{const b=document.querySelector('button[data-pc-send="true"]');
       if(!b||b.disabled)return 0;b.click();return 1})()""")
     if not sent:
         raise RuntimeError("LibTV 对话页发送按钮不可用")
-    log("  libtv：已发送（对话创作，%s / %s），预计 %s 积分"
-        % (_chat_model(tab) or CHAT_MODEL, _chat_mode(tab) or "?", cost or "?"))
     return cost
 
 
@@ -609,19 +647,48 @@ def _chat_wait_video(tab, before, timeout, log):
         if new:
             log("  libtv：出片（%.0fs）" % (time.time() - t0))
             return [new[-1].split("?")[0]]
-        txt = tab.eval("document.body.innerText") or ""
-        if "积分不足" in txt or "生成失败" in txt or "违规" in txt:
-            raise RuntimeError("LibTV 生视频失败：%s" % txt[-200:].replace("\n", " "))
+        # 积分不足时 LibTV 会直接跳到会员/购买页，比抓正文关键词可靠
+        try:
+            here = tab.eval("location.href") or ""
+        except Exception:  # noqa: BLE001
+            here = ""
+        if any(k in here for k in ("/pricing", "/member", "/vip", "/upgrade",
+                                   "/subscribe", "purchase")):
+            raise RuntimeError("LibTV 积分不足（余额不够本次生成，页面已跳购买页）")
+        try:
+            txt = tab.eval("document.body.innerText") or ""
+        except Exception:  # noqa: BLE001
+            txt = ""
+        low = txt[-1200:]
+        # 积分不足时 LibTV 会在 /agent 上盖一层会员/购买浮层（URL 不变），
+        # 只能靠这些购买页特征词识别
+        if any(k in txt for k in ("积分有效期规则", "如何获取更多积分", "积分返还规则",
+                                  "会员&积分")):
+            raise RuntimeError("LibTV 积分不足（余额不够本次生成，已弹出会员/购买浮层）")
+        for kw in ("积分不足", "余额不足", "生成失败", "内容违规", "敏感"):
+            if kw in low:
+                i = low.find(kw)
+                raise RuntimeError("LibTV 生视频失败：%s"
+                                   % re.sub(r"\s+", " ", low[i:i + 120]))
         time.sleep(5)
     raise RuntimeError("LibTV 对话页生视频超时（%ds）" % timeout)
 
 
 def generate_video_chat(prompt, refs=None, duration=5, ratio="16:9",
                         resolution="720P", timeout=1200, log=print):
-    """LibTV 对话创作生视频。有参考图 -> 图生视频（先传图再切模式）。"""
+    """LibTV 对话创作生视频。
+
+    顺序是硬的（实测）：
+      清空草稿 -> 上传图片 -> 追加写提示词 -> 最后切「图生视频」 -> 发送
+    理由：
+      1. 写文字会把模式重置回「文生视频」，所以模式必须最后切；
+      2. chip 在编辑器内部，先 Ctrl+A 再写字会把图片删掉，所以提示词只能追加；
+      3. LibTV 会恢复上次草稿（含旧图片 chip），不先清空会跟新图混在一起。
+    """
     tab = _chat_tab(fresh=True)
     _chat_enter_video(tab, log)
     _chat_pick_model(tab, CHAT_MODEL, log)
+    _chat_clear(tab, log)
     before = set()
     try:
         before = set(json.loads(tab.eval(r"""JSON.stringify((document.documentElement.outerHTML
@@ -629,11 +696,15 @@ def generate_video_chat(prompt, refs=None, duration=5, ratio="16:9",
     except Exception:  # noqa: BLE001
         pass
     n = _chat_upload(tab, refs or [], log)
+    _chat_type(tab, prompt, log)
     if n:
         _chat_set_mode(tab, "图生视频", log)
+        left = len(_chat_chips(tab))
+        if left < n:
+            raise RuntimeError("LibTV 图片 chip 丢了（%d -> %d），图生视频不成立" % (n, left))
     else:
         _chat_set_mode(tab, "文生视频", log)
-    _chat_send(tab, prompt, log)
+    _chat_send(tab, log)
     return _chat_wait_video(tab, before, timeout, log)
 
 
