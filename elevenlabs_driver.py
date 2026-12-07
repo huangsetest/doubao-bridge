@@ -281,7 +281,9 @@ def generate_speech(text, voice=None, model=None, stability=None, similarity=Non
 
         if not data or len(data) < 512:
             raise RuntimeError("ElevenLabs 返回空音频（%d 字节）" % len(data))
-        if not (data[:3] == b"ID3" or data[:2] == b"\xff\xfb" or data[:4] == b"RIFF"):
+        # pcm_44100 / ulaw_8000 是裸流，没有 mp3/wav 文件头，不能拿魔数校验拦掉
+        if output_format not in ("pcm_44100", "ulaw_8000") and not (
+                data[:3] == b"ID3" or data[:2] == b"\xff\xfb" or data[:4] == b"RIFF"):
             raise RuntimeError("ElevenLabs 返回的不是音频数据：%r" % data[:16])
         _log(log, "ElevenLabs 合成完成：%d 字节" % len(data))
         return data

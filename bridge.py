@@ -26,6 +26,8 @@ import urllib.request
 import base64
 import uuid
 import tempfile
+import io
+import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -912,8 +914,42 @@ AUDIO_FORMATS = {
     "mp3_22050_32": ("mp3", "audio/mpeg"),
     "pcm_44100": ("pcm", "audio/pcm"),
     "ulaw_8000": ("ulaw", "audio/basic"),
+    # ElevenLabs 原生不产 wav；桥接用 pcm_44100 取裸流再本地封装成标准 wav
+    "wav": ("wav", "audio/wav"),
+    "wav_8000": ("wav", "audio/wav"),
 }
 AUDIO_DEFAULT_FORMAT = os.environ.get("ELEVENLABS_FORMAT", "mp3_44100_128")
+
+
+FFMPEG_BIN = os.environ.get("DOUBAO_FFMPEG", r"C:\Users\Administrator\Downloads\ffmpeg\bin\ffmpeg.exe")
+
+
+def pcm_to_wav(raw, rate=44100, width=2, channels=1):
+    """把裸 PCM（16-bit LE / 44.1kHz / mono）封装成 WAV。"""
+    if len(raw) % (width * channels):
+        raw = raw[:len(raw) - (len(raw) % (width * channels))]
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(channels)
+        wf.setsampwidth(width)
+        wf.setframerate(rate)
+        wf.writeframes(raw)
+    return buf.getvalue()
+
+
+def mp3_to_wav(mp3_bytes, rate=None):
+    """用本机 ffmpeg 把 mp3 转成标准 WAV；rate 可指定采样率（如 8000）。"""
+    exe = FFMPEG_BIN if Path(FFMPEG_BIN).exists() else "ffmpeg"
+    cmd = [exe, "-hide_banner", "-loglevel", "error", "-y",
+           "-i", "pipe:0", "-f", "wav", "-acodec", "pcm_s16le"]
+    if rate:
+        cmd += ["-ar", str(rate)]
+    cmd += ["pipe:1"]
+    p = subprocess.run(cmd, input=mp3_bytes, stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE, timeout=120)
+    if p.returncode != 0 or not p.stdout.startswith(b"RIFF"):
+        raise RuntimeError("mp3→wav 转换失败：%s" % p.stderr.decode("utf-8", "replace")[:300])
+    return p.stdout
 
 
 def save_audio(data, ext, engine="elevenlabs"):
@@ -933,9 +969,17 @@ def generate_elevenlabs_speech(text, voice=None, model=None, output_format=None,
         raise RuntimeError("ElevenLabs 不支持输出格式 %s，可选：%s"
                            % (fmt, "、".join(AUDIO_FORMATS)))
     ext, mime = AUDIO_FORMATS[fmt]
+    # ElevenLabs 原生不产 wav，且 pcm_44100 需 Pro 订阅；
+    # 因此统一取 mp3_44100_128，再用本机 ffmpeg 解码成标准 wav。
+    native_fmt = "mp3_44100_128" if fmt.startswith("wav") else fmt
     data = elevenlabs_driver.generate_speech(
         text, voice=voice, model=model, stability=stability, similarity=similarity,
-        output_format=fmt, timeout=180, log=log)
+        output_format=native_fmt, timeout=180, log=log)
+    if fmt.startswith("wav"):
+        rate = 8000 if fmt == "wav_8000" else None
+        data = mp3_to_wav(data, rate=rate)
+        log("ElevenLabs mp3 已转为 WAV%s（%d 字节）"
+            % (" 8kHz" if rate else "", len(data)))
     name = save_audio(data, ext)
     log("ElevenLabs 语音 saved %s (%.2f MB)" % (name, len(data) / 1048576.0))
     return name, len(data), mime
@@ -1734,8 +1778,9 @@ class Handler(BaseHTTPRequestHandler):
         fmt = (body.get("response_format") or body.get("format")
                or AUDIO_DEFAULT_FORMAT).strip()
         # OpenAI 风格的 response_format 映射到 ElevenLabs 原生 output_format
+        # wav 由桥接层用 pcm_44100 取裸流后本地封装，ElevenLabs 原生不支持 wav
         fmt = {"mp3": "mp3_44100_128", "pcm": "pcm_44100",
-               "ulaw": "ulaw_8000"}.get(fmt.lower(), fmt)
+               "ulaw": "ulaw_8000", "wav": "wav", "wav_8000": "wav_8000"}.get(fmt.lower(), fmt)
 
         stability = body.get("stability")
         similarity = body.get("similarity")

@@ -44,8 +44,14 @@ mp3 字节 → 落盘 images/elevenlabs_*.mp3 → /files/<name>.mp3
 | `GET /v1/engines` | `elevenlabs: {"cdp":true,"token":1276,"voices":21}` |
 
 请求字段：`input`（或 `text` / `prompt`）、`voice`、`response_format`。
-`response_format` 接受 OpenAI 名字（`mp3` / `pcm` / `ulaw`）或 ElevenLabs 原生名
+`response_format` 接受 OpenAI 名字（`mp3` / `pcm` / `ulaw` / **`wav`**）或 ElevenLabs 原生名
 （`mp3_44100_128` / `mp3_44100_192` / `mp3_22050_32` / `pcm_44100` / `ulaw_8000`）。
+
+**wav（Toonflow 节点默认）**：ElevenLabs 原生不产 wav，且 `pcm_44100` 需要 Pro 订阅
+（免费档返回 403 `subscription_required`）。桥接层的做法＝取 `mp3_44100_128` →
+本机 ffmpeg（`C:\Users\Administrator\Downloads\ffmpeg\bin\ffmpeg.exe`）解码成
+`pcm_s16le` → 返回标准 WAV。`wav`=44.1 kHz，`wav_8000`=8 kHz（Toonflow 节点「8k」档）。
+ffmpeg 路径可用环境变量 `DOUBAO_FFMPEG` 覆盖。
 
 ## 四、坑（都会静默出错或白跑）
 
@@ -63,6 +69,13 @@ mp3 字节 → 落盘 images/elevenlabs_*.mp3 → /files/<name>.mp3
 6. **文本上限 4500 字**，超了截断。空文本直接 400。
 7. **桥接要用 `Python312\python.exe`**：`websocket` 模块只装在 Python 3.12 和
    sd-webui 那两套里，WorkBuddy 自带的 3.13.12 **没有**。
+8. **`pcm_44100` 需 Pro 订阅**：免费档 ElevenLabs 返回 403
+   `Output format 'pcm_44100' is only available on the Pro tier`。所以 wav 必须走
+   「mp3 → ffmpeg 解码」这条路，不要试图用 pcm 直转。驱动里对裸 PCM/ulaw 跳过
+   魔数校验（它们没有 ID3/RIFF 头），别再拿 mp3 头去验裸流。
+9. **改桥接代码后必须重启 bridge.py**：桌面 exe 只拉起磁盘上的脚本，不热重载。
+   找 8095 的持有进程 `netstat -ano | grep :8095` → `taskkill /PID <pid> /F` →
+   `cd C:\doubao-bridge && Python312\python.exe bridge.py`（后台）。
 
 ## 五、Toonflow 音频供应商的三条硬约束
 
@@ -129,3 +142,13 @@ mp3 字节 → 落盘 images/elevenlabs_*.mp3 → /files/<name>.mp3
 | Toonflow `api/providers/debug/run` | 走完整供应商链路，`mediaType:"audio"` |
 | 错误路径 | 空 input→400；`speed=1.5`→400；未知音色→502（列出全部音色） |
 | Release | GitHub `v1.2.1`（commit `2ce64ea`），带 `BridgePanel.exe` |
+
+### 16:2x 补：wav 格式支持（Toonflow 节点默认选了 wav）
+
+| 项 | 结果 |
+|---|---|
+| `POST /v1/audio/speech` `response_format:"wav"` | HTTP 200，`audio/wav`，444 844 B，11.3 s |
+| ffprobe（wav） | wav / pcm_s16le / 44 100 Hz / 单声道 / 5.04 s |
+| `response_format:"wav_8000"`（Toonflow「8k」档） | HTTP 200，27 264 B，8 000 Hz |
+| Toonflow 供应商链路（format=wav） | assets 返回 `mediaType:"audio"` / `mimeType:"audio/wav"`，base64 头 `RIFF` |
+| 桥接落盘 | `images/elevenlabs_*.wav`，ffprobe 44.1 kHz / mono / 4.02 s |

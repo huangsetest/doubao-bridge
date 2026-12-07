@@ -74,6 +74,14 @@ curl -X POST http://127.0.0.1:8095/v1/audio/generations \
 | `找不到音色「X」` | 名字拼错，错误信息里会列出全部可用音色 |
 | `ElevenLabs 暂不支持 speed=1.5` | 经典 TTS **没有语速/音量/音调**，只能 speed=1 / volume=0 / pitch=0 |
 | `ElevenLabs 合成失败 HTTP 401` | token 过期（~1 h），驱动会自动重取一次；仍失败就刷新网页 |
+| `ElevenLabs 不支持输出格式 wav` | 桥接旧代码，需重启 bridge.py（见下）；新版已支持 wav |
+| `Output format 'pcm_44100' ... Pro tier` | 免费档没有 pcm；wav 走 mp3→ffmpeg 转码，别用 pcm |
 | 音频只有几百字节 | 文本为空或过短 |
+
+**改了 `bridge.py` / 驱动后必须重启**：`netstat -ano | grep :8095` 找 PID →
+`taskkill /PID <pid> /F` → `cd C:\doubao-bridge && Python312\python.exe bridge.py`（后台）。
+
+格式：`response_format` 支持 `mp3`（默认）/`wav`（44.1 kHz）/`wav_8000`（8 kHz，
+对应 Toonflow 节点「8k」档）。wav 由本机 ffmpeg 从 mp3 解码而来，不消耗 Pro 订阅。
 
 细节（凭据位置、端点、坑、Toonflow 供应商硬约束）在 `references/sop.md`。
