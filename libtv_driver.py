@@ -127,7 +127,7 @@ def _new_canvas(kind, log):
             cand.send("Page.bringToFront")
             cand.send("Emulation.setFocusEmulationEnabled", enabled=True)
             txt = ""
-            for _ in range(12):
+            for _ in range(25):
                 time.sleep(1)
                 txt = cand.eval("document.body.innerText") or ""
                 if "在此编辑" in txt:
@@ -152,7 +152,12 @@ def _new_canvas(kind, log):
     for cand in cands:
         try:
             cand.send("Page.bringToFront")
-            txt = cand.eval("document.body.innerText") or ""
+            txt = ""
+            for _ in range(15):
+                txt = cand.eval("document.body.innerText") or ""
+                if "添加节点" in txt:
+                    break
+                time.sleep(1)
             if "添加节点" not in txt:
                 continue
             cand.eval("""(()=>{const b=[...document.querySelectorAll('button,div')]
