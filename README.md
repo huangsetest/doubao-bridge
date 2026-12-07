@@ -202,13 +202,14 @@ taskkill /PID <pid> /F
 
 `libtv_driver.py` 里两条硬规则（踩过坑）：
 
-1. 只把 **当前 input 实例** 的 `click()` 改成空函数：
-   `document.querySelectorAll('input[data-canvas-file-input="true"]').forEach(i=>i.click=function(){})`
-   再点页面里的「上传」→「本地上传」，最后 `DOM.setFileInputFiles`。
-   **不要 patch `HTMLInputElement.prototype.click`**：会破坏 React 状态机，
-   生成节点会被替换成一张 384×216 的图片节点。
-2. 同时开 `Page.setInterceptFileChooserDialog(enabled=True)`，即使站点绕过补丁
-   也不会弹 OS 文件框；事件用 `Page.fileChooserOpened.backendNodeId` 接住。
+1. 上传前**临时**把 `HTMLInputElement.prototype.click` 对 file input 置空，
+   点「上传」→「本地上传」，等 `accept` 变成 `image/*,video/*,audio/*`（React 挂臂标志）
+   后**立刻恢复 prototype**，再 `DOM.setFileInputFiles`。
+   - **不要用 input 实例补丁**（`i.click=function(){}`）：React 会重建 input，
+     补丁失效时就会弹「打开图片」系统面板。
+   - **不要改 `EventTarget.prototype.dispatchEvent`**：会破坏 React 状态机。
+2. 同时开 `Page.setInterceptFileChooserDialog(enabled=True)` 作为兜底，即使站点
+   绕过补丁也不会弹 OS 文件框。
 3. 节点常被右侧聊天面板挡住或滚出视口，**坐标点击会落空**；入口按钮、
    建议按钮、「上传」/「本地上传」一律用带 `userGesture` 的 JS `.click()`。
 

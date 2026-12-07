@@ -218,13 +218,20 @@ def _open_node(tab, kind, log):
     return exact
 
 
-def _guard(tab):
-    """在任何上传点击之前调用：CDP 层拦截文件选择器，杜绝系统面板。
+_PROTO_PATCH = r"""(()=>{if(window.__libtvOrigClick)return 1;
+  window.__libtvOrigClick=HTMLInputElement.prototype.click;
+  HTMLInputElement.prototype.click=function(){
+    if(this.type==='file')return;
+    return window.__libtvOrigClick.apply(this,arguments)
+  };return 1})()"""
 
-    不要改 HTMLInputElement.prototype.click：LibTV 的 React 上传流程依赖真实
-    input.click() 进入「挂参考图」状态，patch 掉之后会退化成画布级上传，
-    把生成节点替换成一张图片节点。
-    """
+_PROTO_RESTORE = r"""(()=>{if(window.__libtvOrigClick){
+  HTMLInputElement.prototype.click=window.__libtvOrigClick;
+  delete window.__libtvOrigClick}return 1})()"""
+
+
+def _guard(tab):
+    """CDP 层兜底拦截文件选择器（防止任何漏网的程序化 click）。"""
     try:
         tab.send("Page.setInterceptFileChooserDialog", enabled=True)
     except Exception:  # noqa: BLE001
@@ -241,34 +248,43 @@ def _upload(tab, sel, refs, log):
         return
     _guard(tab)
     for path in refs[:3]:
-        # 只把当前 input 实例的 click() 变成空函数（历史实测唯一有效的写法）。
-        # 不要改 prototype：会破坏 React 的上传状态机，导致生成节点被图片节点替换。
-        tab.eval("""(()=>{for(const i of document.querySelectorAll(
-          'input[data-canvas-file-input="true"]')) i.click=function(){};return 1})()""")
-        # 节点可能被聊天面板挡住/滚出视口，坐标点击会落空；用带 userGesture 的 JS click
-        tab.eval("""(()=>{const n=document.querySelector(%s);if(!n)return 0;
-          const b=[...n.querySelectorAll('button')]
-            .find(x=>(x.innerText||'').trim()==='上传');
-          if(!b)return 0;b.click();return 1})()""" % json.dumps(sel))
-        time.sleep(1)
-        tab.eval("""(()=>{const b=[...document.querySelectorAll('[role=menuitem]')]
-          .find(e=>(e.innerText||'').trim()==='本地上传');
-          if(!b)return 0;b.click();return 1})()""")
-        time.sleep(0.8)
-        # 链接点开的是 file input；CDP 拦截后不会弹系统面板，只会给这个事件
-        ev = tab.wait_event("Page.fileChooserOpened", timeout=6)
-        if ev and ev.get("backendNodeId"):
-            tab.send("DOM.setFileInputFiles", files=[path],
-                     backendNodeId=ev["backendNodeId"])
-        else:
-            doc = tab.send("DOM.getDocument", depth=1)
-            node = tab.send("DOM.querySelector", nodeId=doc["root"]["nodeId"],
-                            selector='input[data-canvas-file-input="true"]')
-            if not node.get("nodeId"):
-                raise RuntimeError("LibTV 上传 input 未找到")
-            tab.send("DOM.setFileInputFiles", files=[path], nodeId=node["nodeId"])
+        # 只临时禁用 prototype.click（file input），让「本地上传」的 React onClick
+        # 正常把 accept 改成 image/*,video/*,audio/*，但不真正打开系统面板。
+        # 不能用 input 实例补丁：React 会重建 input，补丁失效就会弹「打开图片」。
+        # 也不能改 EventTarget.prototype.dispatchEvent：会破坏 React 状态机。
+        tab.eval(_PROTO_PATCH)
+        try:
+            clicked = tab.eval("""(()=>{const n=document.querySelector(%s);if(!n)return 0;
+              const b=[...n.querySelectorAll('button')]
+                .find(x=>(x.innerText||'').trim()==='上传');
+              if(!b)return 0;b.click();return 1})()""" % json.dumps(sel))
+            time.sleep(1)
+            tab.eval("""(()=>{const b=[...document.querySelectorAll('[role=menuitem]')]
+              .find(e=>(e.innerText||'').trim()==='本地上传');
+              if(!b)return 0;b.click();return 1})()""")
+            time.sleep(1.2)
+        finally:
+            tab.eval(_PROTO_RESTORE)
+        if not clicked:
+            raise RuntimeError("LibTV 节点里找不到「上传」按钮")
+        # React 挂臂标志：accept 会从空/图片变成 image/*,video/*,audio/*
+        armed = ""
+        for _ in range(12):
+            armed = tab.eval("""(()=>{const i=document.querySelector(
+              'input[data-canvas-file-input="true"]');return i?i.accept:''})()""") or ""
+            if "video" in armed:
+                break
+            time.sleep(0.25)
+        doc = tab.send("DOM.getDocument", depth=1)
+        node = tab.send("DOM.querySelector", nodeId=doc["root"]["nodeId"],
+                        selector='input[data-canvas-file-input="true"]')
+        if not node.get("nodeId"):
+            raise RuntimeError("LibTV 上传 input 未找到")
+        tab.send("DOM.setFileInputFiles", files=[path], nodeId=node["nodeId"])
         time.sleep(3.5)
-    log("  libtv：参考图 %d 张已挂载（已拦截文件面板）" % min(len(refs), 3))
+        if "video" not in armed:
+            log("  libtv：警告 上传态未确认（accept=%r），可能被当成画布级上传" % armed)
+    log("  libtv：参考图 %d 张已挂载（未弹文件面板）" % min(len(refs), 3))
 
 
 def _fill(tab, sel, prompt, log):
