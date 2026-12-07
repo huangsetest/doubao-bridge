@@ -12,7 +12,7 @@ const rules = [
   },
 ] as const;
 
-const version = "1.0.0";
+const version = "1.0.1";
 
 export default {
   id: "elevenlabs",
@@ -77,17 +77,42 @@ ElevenLabs 经典 TTS 没有语速/音量/音调参数，这三项请保持默�
     if (request.pitch !== undefined && Math.abs(request.pitch) > 1e-6)
       throw new Error("ElevenLabs 暂不支持音调调节（pitch 只能为 0）");
 
-    const res = await this.tool.fetch(`${baseUrl}/v1/audio/speech`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: "elevenlabs-tts",
-        input: text,
-        voice: request.voice || "",
-        response_format: request.format || "mp3",
-      }),
-      signal,
+    const url = `${baseUrl}/v1/audio/speech`;
+    const payload = JSON.stringify({
+      model: "elevenlabs-tts",
+      input: text,
+      voice: request.voice || "",
+      response_format: request.format || "mp3",
     });
+
+    // 桥接是本地常驻服务（看门狗托管），偶发重启窗口内会 ECONNREFUSED / fetch failed。
+    // 这里最多重试 3 次（间隔 3s），避免一次抖动就让整个节点报错；仍失败再给可读的中文提示。
+    let res: Response | undefined;
+    let lastErr: unknown;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        res = await this.tool.fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: payload,
+          signal,
+        });
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (attempt < 2) await new Promise((r) => setTimeout(r, 3_000));
+      }
+    }
+    if (!res) {
+      const raw = String((lastErr as { message?: string })?.message ?? lastErr);
+      const offline = /ECONNREFUSED|ECONNRESET|fetch failed|Unable to connect|connection refused/i.test(raw);
+      throw new Error(
+        offline
+          ? `ElevenLabs 语音合成失败：连不上本机桥接 ${baseUrl}（桥接没在跑）。` +
+            `请双击 C:\\doubao-bridge\\start-bridge.cmd 启动，等 5~10 秒后点重新生成。原始错误：${raw}`
+          : `ElevenLabs 语音合成失败：${raw}`,
+      );
+    }
     if (!res.ok) {
       let message = `HTTP ${res.status}`;
       try {
