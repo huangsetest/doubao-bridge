@@ -148,6 +148,24 @@ def _new_canvas(kind, log):
     if fallback is not None:
         log("  libtv：复用画布 %s" % fallback.eval("location.href"))
         return fallback
+    # 首页入口有时只建一个空画布；点左侧「添加节点」才会真正生成节点
+    for cand in cands:
+        try:
+            cand.send("Page.bringToFront")
+            txt = cand.eval("document.body.innerText") or ""
+            if "添加节点" not in txt:
+                continue
+            cand.eval("""(()=>{const b=[...document.querySelectorAll('button,div')]
+              .find(e=>e.offsetParent!==null&&(e.innerText||'').trim()==='添加节点');
+              if(!b)return 0;b.click();return 1})()""")
+            for _ in range(12):
+                time.sleep(1)
+                txt = cand.eval("document.body.innerText") or ""
+                if want in txt:
+                    log("  libtv：已补建%s节点 %s" % (want, cand.eval("location.href")))
+                    return cand
+        except Exception:  # noqa: BLE001
+            continue
     raise RuntimeError("LibTV 画布里没有 %s（请先打开一个 %s 画布）" % (want, want))
 
 
