@@ -19,9 +19,23 @@ _*.mp4
 _*.json
 _*.txt
 
+# PyInstaller 中间产物
+build/
+*.spec
+
 # 备份文件
 *.bak-*
 *.orig
+
+# 一次性探测 / 调试产物
+debug_flow.py
+hy_test.py
+qw_upload.py
+jimeng_batch.py
+jimeng_gen.py
+jimeng_grab.py
+qianwen.ts
+_*.img
 
 # 敏感信息
 .env

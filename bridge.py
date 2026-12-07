@@ -37,8 +37,11 @@ import qianwen_video_driver
 import doubao_video_driver
 import yuanbao_video_driver
 import xiaoyunque_video_driver
+import kling_video_driver
+import runow_video_driver
+import rhai_video_driver
+import vidu_driver
 import qwen_driver
-import qw_upload
 import wan_driver
 import wan27_driver
 import runow_driver
@@ -634,8 +637,11 @@ def generate_jimeng_images(prompt, n=1, images=None):
 # /files/<name> 按扩展名返回 mp4 的 content-type。
 VIDEO_ENGINES = ("jimeng", "qianwen", "doubao", "hunyuan", "xiaoyunque")
 VIDEO_LABEL = {"jimeng": "即梦", "qianwen": "千问", "doubao": "豆包",
-               "hunyuan": "元宝", "xiaoyunque": "小云雀"}
-VIDEO_ORDER = ("jimeng", "qianwen", "doubao", "hunyuan", "xiaoyunque")
+               "hunyuan": "元宝", "xiaoyunque": "小云雀", "kling": "可灵",
+               "runowVideo": "Runow", "rhaiVideo": "Runow国际站",
+               "viduVideo": "Vidu"}
+VIDEO_ORDER = ("jimeng", "qianwen", "doubao", "hunyuan", "xiaoyunque",
+               "kling", "runowVideo", "rhaiVideo", "viduVideo")
 
 
 def save_video(data, ext, engine):
@@ -734,18 +740,92 @@ def generate_xiaoyunque_video(prompt, images=None, duration=5, ratio="9:16",
     return _video_urls(outs, "xiaoyunque")
 
 
+def generate_kling_video(prompt, images=None, duration=5, ratio="9:16",
+                         resolution="720P"):
+    """可灵视频：klingai.com/app，参考图直塞 el-upload input。"""
+    p = _video_prompt(prompt)
+    refs = _materialize_refs(images, limit=1) if images else []
+    if refs:
+        log("  可灵视频：参考图 %d 张" % len(refs))
+    with GEN_LOCK:
+        outs = kling_video_driver.generate_video(
+            p, refs=refs or None, duration=int(duration or 5), ratio=ratio,
+            resolution=resolution,
+            timeout=int(os.environ.get("KLING_VIDEO_TIMEOUT", "900")),
+            log=log)
+    return _video_urls(outs, "kling")
+
+
+def generate_runow_video(prompt, images=None, duration=10, ratio="9:16",
+                         resolution="768P"):
+    """Runow 视频：runninghub.cn 免费 Minimax H3-RH增强版。"""
+    p = _video_prompt(prompt)
+    refs = _materialize_refs(images, limit=3) if images else []
+    with GEN_LOCK:
+        outs = runow_video_driver.generate_video(
+            p, refs=refs or None, duration=int(duration or 10), ratio=ratio,
+            resolution=resolution,
+            timeout=int(os.environ.get("RUNOW_VIDEO_TIMEOUT", "1200")),
+            log=log)
+    return _video_urls(outs, "runowVideo")
+
+
+def generate_rhai_video(prompt, images=None, duration=10, ratio="9:16",
+                        resolution="768P"):
+    """Runow 国际站视频：runninghub.ai 免费 Minimax H3-RH Enhanced。"""
+    p = _video_prompt(prompt)
+    refs = _materialize_refs(images, limit=3) if images else []
+    with GEN_LOCK:
+        outs = rhai_video_driver.generate_video(
+            p, refs=refs or None, duration=int(duration or 10), ratio=ratio,
+            resolution=resolution,
+            timeout=int(os.environ.get("RHAI_VIDEO_TIMEOUT", "1200")),
+            log=log)
+    return _video_urls(outs, "rhaiVideo")
+
+
+def generate_vidu_video(prompt, images=None, duration=4, ratio="16:9",
+                        resolution="1080P"):
+    """Vidu 视频：vidu.cn 图生/文生视频，生成前检查每日积分。"""
+    p = _video_prompt(prompt)
+    refs = _materialize_refs(images, limit=3) if images else []
+    with GEN_LOCK:
+        urls = vidu_driver.generate_video(
+            p, refs=refs or None, duration=int(duration or 4), ratio=ratio,
+            resolution=resolution,
+            timeout=int(os.environ.get("VIDU_VIDEO_TIMEOUT", "1200")),
+            log=log)
+    out = []
+    for url in urls:
+        data = vidu_driver.download(url)
+        out.append((data, "mp4"))
+    return _video_urls(out, "viduVideo")
+
+
 VIDEO_FUNCS = {
     "jimeng": generate_jimeng_video,
     "qianwen": generate_qianwen_video,
     "doubao": generate_doubao_video,
     "hunyuan": generate_hunyuan_video,
     "xiaoyunque": generate_xiaoyunque_video,
+    "kling": generate_kling_video,
+    "runowVideo": generate_runow_video,
+    "rhaiVideo": generate_rhai_video,
+    "viduVideo": generate_vidu_video,
 }
 
 
 def video_engine_of(model):
     """把 model 名映射成视频引擎；认不出返回空串。"""
     m = (model or "").lower()
+    if "vidu" in m:
+        return "viduVideo"
+    if "rhai" in m or "runninghub.ai" in m or "runninghub-ai" in m:
+        return "rhaiVideo"
+    if "runow" in m:
+        return "runowVideo"
+    if "kling" in m or "可灵" in m:
+        return "kling"
     if "xiaoyunque" in m or "xyq" in m or "pippit" in m:
         return "xiaoyunque"
     if "jimeng" in m or "dreamina" in m or "seedance" in m:
@@ -1007,20 +1087,58 @@ def generate_rhai_images(prompt, n=1, images=None):
     return urls
 
 
+# ---------------------------------------------------------------- Vidu（vidu.cn）
+
+def vidu_ready():
+    try:
+        return vidu_driver.ready()
+    except Exception as e:  # noqa: BLE001
+        return {"cdp": False, "error": str(e)}
+
+
+def generate_vidu_images(prompt, n=1, images=None):
+    """Vidu 文生图 / 参考生图：生成前自动检查每日积分。"""
+    prompt = clean_prompt(prompt, limit=1200)
+    refs = _materialize_refs(images, limit=3)
+    m = RATIO_RE.search(prompt)
+    ratio = (m.group(1).strip() if m else os.environ.get("VIDU_RATIO", "16:9"))
+    if ratio not in ("1:1", "16:9", "9:16", "4:3", "3:4"):
+        ratio = "16:9"
+    res = os.environ.get("VIDU_RES", "1080p")
+    urls = []
+    with GEN_LOCK:
+        left = max(1, min(int(n or 1), 4))
+        while left > 0:
+            batch = vidu_driver.generate_image(
+                prompt, refs=refs or None, ratio=ratio, resolution=res,
+                timeout=int(os.environ.get("VIDU_GEN_TIMEOUT", "600")), log=log)
+            for src in batch:
+                name, size = download(src, "https://www.vidu.cn/")
+                log("vidu saved %s (%d bytes)" % (name, size))
+                urls.append("http://127.0.0.1:%d/files/%s" % (PORT, name))
+                left -= 1
+                if left <= 0:
+                    break
+            if not batch:
+                break
+    return urls
+
+
 # ---------------------------------------------------------------- 引擎调度 / 降级
 
 # 全部可选通道（供 /v1/models、/v1/engines、model 关键字路由使用）
-ENGINES = ("doubao", "qianwen", "wan", "runow", "rhai", "hunyuan", "jimeng", "baidu", "wan27")
+ENGINES = ("doubao", "qianwen", "wan", "runow", "rhai", "hunyuan", "jimeng",
+           "baidu", "wan27", "vidu")
 # 自动降级顺序：wan27ai 是第三方付费站、两个 runow 会按积分计费，
 # 三者都不进默认链路，只有显式指定 model 时才用（避免静默扣费）
 AUTO_ORDER = ("doubao", "qianwen", "wan", "hunyuan", "jimeng", "baidu")
 ENGINE_LABEL = {"doubao": "豆包", "qianwen": "千问", "wan": "通义万相",
                 "runow": "RunningHub", "rhai": "RunningHub国际站",
                 "hunyuan": "混元", "jimeng": "即梦",
-                "baidu": "百度文心", "wan27": "wan27ai"}
+                "baidu": "百度文心", "wan27": "wan27ai", "vidu": "Vidu"}
 # 哪些引擎真的会把参考图传给网页（其余 3 个收到 images 只会静默忽略）。
 # 各渠道参考图上限见 references/engines.md：wan27=9、runow/rhai/jimeng=6、doubao/qianwen/hunyuan=3。
-REF_CAPABLE = ("doubao", "qianwen", "runow", "rhai", "wan27", "jimeng", "hunyuan")
+REF_CAPABLE = ("doubao", "qianwen", "runow", "rhai", "wan27", "jimeng", "hunyuan", "vidu")
 
 # 额度/风控类失败：允许一次「合规重试」，再不行直接换引擎
 QUOTA_HINTS = ("额度", "积分", "次数", "上限", "会员", "充值", "购买", "余额",
@@ -1070,6 +1188,8 @@ def _run_engine(engine, prompt, n, images):
         return generate_baidu_images(prompt, n, images)
     if engine == "wan27":
         return generate_wan27_images(prompt, n, images)
+    if engine == "vidu":
+        return generate_vidu_images(prompt, n, images)
     raise RuntimeError("未知引擎: %s" % engine)
 
 
@@ -1321,18 +1441,28 @@ class Handler(BaseHTTPRequestHandler):
                     {"id": "runow-image", "object": "model", "owned_by": "runninghub.cn",
                      "description": "RunningHub Runow 全能图片2.0-低价版（免费，2K 无水印原图仅左上角淡标）"},
                     {"id": "rhai-image", "object": "model", "owned_by": "runninghub.ai",
-                     "description": "RunningHub 国际站 Nano Banana2-Low-Cost（免费档，2K 9:16 出 1440×2580）"},
+                     "description": "RunningHub 国际站 Nano Banana2-Low-Cost（免费档，2K 9:16 出 1440×2580，生成前检查每日积分）"},
+                    {"id": "vidu-image", "object": "model", "owned_by": "vidu.cn",
+                     "description": "Vidu 文生图 / 参考生图（生成前检查免费积分）"},
                     {"id": "hunyuan-image", "object": "model", "owned_by": "yuanbao-web"},
                     {"id": "jimeng-image", "object": "model", "owned_by": "jimeng-web"},
                     {"id": "baidu-image", "object": "model", "owned_by": "wenxin-web"},
                     {"id": "wan27-image", "object": "model", "owned_by": "wan27ai",
                      "description": "第三方 wan27ai.org（支持 9 张参考图，但有偿，免费额度不足）"},
+                    {"id": "kling-video", "object": "model", "owned_by": "kling-web",
+                     "description": "可灵 Kling 4.0 视频（网页版，支持参考图）"},
+                    {"id": "runow-video", "object": "model", "owned_by": "runninghub.cn",
+                     "description": "Runow 视频（Minimax H3-RH增强版，免费，支持参考图）"},
+                    {"id": "rhai-video", "object": "model", "owned_by": "runninghub.ai",
+                     "description": "Runow 国际站视频（Minimax H3-RH Enhanced，免费，生成前检查每日积分）"},
+                    {"id": "vidu-video", "object": "model", "owned_by": "vidu.cn",
+                     "description": "Vidu 图生/文生视频（生成前检查免费积分）"},
                     {"id": "doubao-web", "object": "model", "owned_by": "doubao-web"},
                 ],
             })
         if self.path == "/v1/engines":
             st = {"order": list(AUTO_ORDER), "wan": wan_ready(), "runow": runow_ready(),
-                  "rhai": rhai_ready(),
+                  "rhai": rhai_ready(), "vidu": vidu_ready(),
                   "hunyuan": hunyuan_ready(),
                   "jimeng": jimeng_ready(), "baidu": baidu_ready(), "wan27": wan27_ready()}
             try:
@@ -1370,7 +1500,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(400, {"error": {"message": "prompt 不能为空"}})
 
         model = (body.get("model") or "auto").strip().lower()
-        if "hunyuan" in model or "yuanbao" in model:
+        if "vidu" in model:
+            prefer = "vidu"
+        elif "hunyuan" in model or "yuanbao" in model:
             prefer = "hunyuan"
         elif "qianwen" in model or "qwen" in model:
             prefer = "qianwen"
@@ -1392,7 +1524,9 @@ class Handler(BaseHTTPRequestHandler):
             prefer = None            # auto：完全按 豆包→千问→混元→即梦→百度 优先级
         allow_fb = body.get("fallback")
         if allow_fb is None:
-            allow_fb = os.environ.get("BRIDGE_FALLBACK", "1") not in ("0", "false", "no")
+            # 显式指定 model 时不静默换引擎；只有 auto 才允许降级。
+            allow_fb = (model == "auto"
+                        and os.environ.get("BRIDGE_FALLBACK", "1") not in ("0", "false", "no"))
         try:
             urls, engine, attempt = generate_with_fallback(
                 prompt, int(body.get("n") or 1), body.get("images"),

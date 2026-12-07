@@ -73,17 +73,34 @@ def _upload(tab, image_path, log=print):
     tab.send("Input.dispatchKeyEvent", type="keyUp", key="Escape", code="Escape",
              windowsVirtualKeyCode=27)
     time.sleep(0.8)
-    n = tab.eval("document.querySelectorAll('input[type=file]').length")
+    # 页面会同时存在两个 file input：
+    #   [0] 全局隐藏的 <input type=file name=file>（空 accept），不是创作区上传框
+    #   [1] 点「添加图片」后才出现，accept=".jpg,.png,.jpeg" multiple
+    # 必须选后者，否则 setFileInputFiles 看似成功但图片根本没挂上去。
+    selector = 'input[type=file][accept*=".png"]'
+    n = tab.eval("document.querySelectorAll(%s).length" % json.dumps(selector))
     if not n:
-        raise RuntimeError("file input 未出现")
+        raise RuntimeError("上传 file input 未出现（已点「添加图片」）")
     doc = tab.send("DOM.getDocument", depth=1)
     node = tab.send("DOM.querySelector", nodeId=doc["root"]["nodeId"],
-                    selector="input[type=file]")
+                    selector=selector)
+    if not node.get("nodeId"):
+        raise RuntimeError("上传 file input 节点解析失败")
     tab.send("DOM.setFileInputFiles", files=[image_path], nodeId=node["nodeId"])
-    time.sleep(2.5)
-    thumbs = tab.eval("JSON.stringify([...document.querySelectorAll('img')].filter(e=>"
-                      "{const r=e.getBoundingClientRect();return r.y>200&&r.y<320&&r.x>550&&r.x<800}).length)")
-    log("  元宝视频：图片已挂载 thumbs=%s" % thumbs)
+    # 等 React 把文件挂到创作区，用可访问的 aria-label 校验，别用坐标猜缩略图
+    attached = ""
+    for _ in range(20):
+        state = tab.eval("""(()=>{const els=[...document.querySelectorAll('[aria-label]')];
+            const p=els.map(e=>e.getAttribute('aria-label')||'')
+                       .find(x=>x.startsWith('预览图片')||x==='删除文件');
+            return p||''})()""")
+        if state:
+            attached = state
+            break
+        time.sleep(0.5)
+    if not attached:
+        raise RuntimeError("参考图未挂到创作区（file input 已设置但页面无预览/删除按钮）")
+    log("  元宝视频：图片已挂载 [%s]" % attached)
 
 
 def _generate_video_legacy(image_path, prompt, timeout=600, log=print,

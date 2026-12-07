@@ -25,6 +25,7 @@ import json
 import re
 import time
 
+import daily_credits
 import quark_cdp as cdp
 
 HOME_URL = "https://www.runninghub.ai/runow/home?mode=image"
@@ -104,6 +105,24 @@ def _body(tab, n=800):
         return ""
 
 
+HARD_ERRORS = ("提交失败", "积分不足", "余额不足", "Insufficient",
+               "生成失败", "任务失败", "内容违规", "Generation failed")
+
+
+def _error_counts(tab):
+    """历史任务里也有失败文案，只有提交后新增才算本次失败。"""
+    txt = _body(tab, 3000)
+    return {h: txt.count(h) for h in HARD_ERRORS}
+
+
+def _new_error(tab, before):
+    now = _error_counts(tab)
+    for h, n in now.items():
+        if n > before.get(h, 0):
+            return h
+    return ""
+
+
 def _bring(tab):
     try:
         tab.send("Page.bringToFront")
@@ -127,9 +146,14 @@ def _tab(log):
         if _is_rh(t):
             try:
                 tab = cdp.Tab(t["webSocketDebuggerUrl"], timeout=25)
-                if _wait_ready(tab, timeout=25):
-                    return tab, t["id"]
-                tab.close()
+                if not _wait_ready(tab, timeout=6):
+                    cur = str(_js(tab, "location.href") or "")
+                    log("  runow.ai：当前页不可用（%s），导航回创作页" % cur[:60])
+                    tab.send("Page.navigate", url=HOME_URL)
+                    if not _wait_ready(tab):
+                        continue
+                daily_credits.claim_rhai(tab, log)
+                return tab, t["id"]
             except Exception:  # noqa: BLE001
                 continue
     t = cdp.new_tab(HOME_URL)
@@ -137,22 +161,30 @@ def _tab(log):
     tab = cdp.Tab(t["webSocketDebuggerUrl"], timeout=40)
     if not _wait_ready(tab):
         raise RuntimeError("Runow(ai) 页面未就绪（加载失败）")
+    daily_credits.claim_rhai(tab, log)
     return tab, t["id"]
 
 
 # ---------------------------------------------------------------- 设置
 
 def _ensure_page_mode(tab):
-    cur = str(_js(tab, "(()=>{const e=document.querySelector('%s');"
-                       "return e?(e.innerText||'').trim():''})()" % MODE_MENU) or "")
-    if cur == "图片":
+    def now():
+        return str(_js(tab, "(()=>{const e=document.querySelector('%s');"
+                           "return e?(e.innerText||'').trim():''})()" % MODE_MENU) or "")
+    if now() == "图片":
         return "ALREADY"
-    if not _click(tab, "document.querySelector('%s')" % MODE_MENU, wait=1.5):
-        return "NO_MENU"
-    ok = _click(tab, r"""[...document.querySelectorAll('*')].find(e=>e.offsetParent!==null
-        &&(e.innerText||'').trim()==='图片'&&e.children.length<=2
-        &&e.closest('[class*=dropdown],[class*=menu],[class*=panel]'))""", wait=1.5)
-    return "CLICKED" if ok else "NO_OPT"
+    ok = False
+    for _ in range(3):
+        _js(tab, "(()=>{const e=document.querySelector('%s');if(e)e.click();return 1})()" % MODE_MENU)
+        time.sleep(1.6)
+        ok = _js(tab, r"""(()=>{const e=[...document.querySelectorAll('.qcv2-composer-mode-option')]
+          .find(x=>x.offsetParent!==null&&(x.innerText||'').trim()==='图片');
+          if(!e)return false;e.click();return true})()""")
+        for _ in range(10):
+            if now() == "图片":
+                return "CLICKED" if ok else "SWITCHED"
+            time.sleep(0.5)
+    return "FAILED:%s" % now()
 
 
 def _model_now(tab):
@@ -404,6 +436,7 @@ def generate(prompt, ratio="9:16", res="2K", n=1, model=FREE_MODEL,
             log("  runow.ai：上传参考图 %s" % _upload_refs(tab, refs))
 
         base = _results(tab)
+        err0 = _error_counts(tab)
         log("  runow.ai：基线结果图 %d 张" % len(base))
 
         ln = _fill(tab, prompt)
@@ -427,29 +460,31 @@ def generate(prompt, ratio="9:16", res="2K", n=1, model=FREE_MODEL,
         last = ""
         while time.time() - t0 < timeout:
             time.sleep(5)
-            new = _results(tab) - base
-            if new:
-                time.sleep(2)
-                urls = sorted(_results(tab) - base)
-                log("  runow.ai：出图 %d 张（%.0fs）" % (len(urls), time.time() - t0))
-                return urls
-            body = _body(tab, 600)
-            # 「提交失败/积分不足」是站点立刻回的硬错误，不用等
-            if re.search(r"提交失败|积分不足|余额不足|Insufficient", body, re.I):
-                raise RuntimeError("Runow(ai) 提交被拒：%s" % body.replace("\n", " / ")[:180])
-            # 页面里可能有历史失败任务的标题，提交后 20s 内不判失败
-            if time.time() - t0 > 20 and re.search(
-                    r"生成失败|任务失败|生成未通过|内容违规|不符合(平台|规范)|"
-                    r"Generation failed", body, re.I):
-                raise RuntimeError("Runow(ai) 生成失败：%s" % body.replace("\n", " / ")[:160])
-            if body == last:
-                stuck += 1
-                if stuck >= 2:
-                    _bring(tab)
+            try:
+                _bring(tab)  # 长任务必须持续保活，否则 CDP websocket 会 idle timeout
+                new = _results(tab) - base
+                if new:
+                    time.sleep(2)
+                    urls = sorted(_results(tab) - base)
+                    log("  runow.ai：出图 %d 张（%.0fs）" % (len(urls), time.time() - t0))
+                    return urls
+                body = _body(tab, 600)
+                # 只看提交后新增的失败文案，避免历史任务误杀
+                e = _new_error(tab, err0)
+                if e:
+                    raise RuntimeError("Runow(ai) 提交被拒[%s]：%s" % (e, body.replace("\n", " / ")[:180]))
+                if body == last:
+                    stuck += 1
+                    if stuck >= 2:
+                        _bring(tab)
+                        stuck = 0
+                else:
+                    last = body
                     stuck = 0
-            else:
-                last = body
-                stuck = 0
+            except RuntimeError:
+                raise
+            except Exception as ex:  # noqa: BLE001
+                log("  runow.ai：轮询瞬断，继续（%s）" % str(ex)[:80])
         raise RuntimeError("Runow(ai) 生成超时 %ds（页面：%s）"
                            % (timeout, _body(tab, 200).replace("\n", " / ")[:120]))
     finally:

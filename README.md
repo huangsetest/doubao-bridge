@@ -168,3 +168,41 @@ taskkill /PID <pid> /F
 - **一次出 4 张**，`n` 取前 n 张；要更多就多发几轮。
 - **偶发「网络异常，请稍后重试」**：元宝自己会重试一次，轮询要耐心；4 张卡片全是骨架才算真失败。
 
+## 2026-12-07 新增：视频引擎 + Toonflow provider
+
+已在桥接里注册下列视频模型，`POST /v1/videos/generations` 用 `model` 指定即可：
+
+| model | 站点 | 说明 |
+|---|---|---|
+| `doubao-video` | 豆包 | 支持参考图，技能面板里走视频生成 |
+| `qianwen-video` | 千问 | 图生视频，自动挑便宜模型（HappyHorse 1.1 / Wan 3.0），先查余额 |
+| `jimeng-video` | 即梦 | 图生视频 |
+| `hunyuan-video` / `yuanbao-video` | 元宝 | **必须给 1 张首帧图**，AI 创作 → 视频生成 |
+| `runow-video` | runninghub.cn | Minimax H3-RH 增强版，免费，支持参考图，单次约 4~10 分钟 |
+| `rhai-video` | runninghub.ai | 国际站 Minimax H3-RH Enhanced，生成前检查每日积分 |
+| `vidu-video` | vidu.cn | 图生视频用 Q4 预览版；文生视频自动切便宜的 Q2；生成前检查免费积分 |
+| `kling-video` | klingai.com | 可灵网页版，已注册但端到端尚未完全验证 |
+
+生图侧新增：`vidu-image`、`rhai-image` 已接入；显式指定 model 时不再静默降级到其他引擎。
+
+### 元宝视频上传参考图的坑
+
+点「添加图片」后页面会有 **2 个 file input**：
+
+1. 全局隐藏的 `<input type=file name=file>`（无 `accept`）—— 不是创作区上传框；
+2. 创作区真正的上传框：`accept=".jpg,.png,.jpeg" multiple`。
+
+驱动必须用第 2 个（`input[type=file][accept*=".png"]`），并在上传后等页面出现
+`预览图片xxx.png` / `删除文件` 才算成功。旧版误选第 1 个，日志写「图片已挂载」
+但实际视频是纯文生；现已修复并实测首帧与参考图一致。
+
+### Toonflow provider 安装
+
+仓库 `providers/` 目录里放了对应的 Toonflow 供应商文件。把它们复制到：
+
+```
+%LOCALAPPDATA%\local.toonflow.desktop\stable\data\providers\
+```
+
+重启 Toonflow 后，在图片/视频节点的模型下拉里即可看到新模型。
+
