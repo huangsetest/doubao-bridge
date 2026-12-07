@@ -158,7 +158,7 @@ def _new_canvas(kind, log):
             cand.eval("""(()=>{const b=[...document.querySelectorAll('button,div')]
               .find(e=>e.offsetParent!==null&&(e.innerText||'').trim()==='添加节点');
               if(!b)return 0;b.click();return 1})()""")
-            for _ in range(12):
+            for _ in range(25):
                 time.sleep(1)
                 txt = cand.eval("document.body.innerText") or ""
                 if want in txt:
