@@ -34,7 +34,7 @@ qw_upload.py
 jimeng_batch.py
 jimeng_gen.py
 jimeng_grab.py
-qianwen.ts
+/qianwen.ts
 _*.img
 
 # 敏感信息

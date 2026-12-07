@@ -206,3 +206,32 @@ taskkill /PID <pid> /F
 
 重启 Toonflow 后，在图片/视频节点的模型下拉里即可看到新模型。
 
+当前 `providers/` 共 **20 个 `.ts`**，与本机
+`%LOCALAPPDATA%\local.toonflow.desktop\stable\data\providers\` 一一对应。
+其中 `qianwen.ts` / `reelbox.ts` 是后来补进去的，v1.1.0 Release 的
+Source code 压缩包里没有这两个；`main` 分支已包含。
+
+### 老画布看不到新模型：节点 bundle 缓存补丁（未进仓库）
+
+Toonflow 打包后的节点脚本会永久缓存 `/api/ai/media/models` 的 Promise，
+导致已经打开的画布看不到新模型。本机已给下面 16 个文件打了 5 秒 TTL 补丁：
+
+```
+%LOCALAPPDATA%\local.toonflow.desktop\stable\data\nodes\*.umd.js
+%LOCALAPPDATA%\local.toonflow.desktop\stable\app\Resources\app\nodes\*.umd.js
+```
+
+补丁点在 `zl()` 里的模型列表缓存处，逻辑是：
+
+```js
+let n=Rl.get(e);
+if(n&&Date.now()-n.__tfT>5e3)Rl.delete(e),n=void 0;
+if(!n){
+  let t=fetch(e,{cache:`no-store`}).then(Fl).catch(...);
+  n=t,t.__tfT=Date.now(),Rl.set(e,t)
+}
+```
+
+这些是 Toonflow 自身的应用文件，**不属于 doubao-bridge 仓库**，所以没提交；
+升级 Toonflow 后需要重新打补丁。
+
