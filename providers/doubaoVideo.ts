@@ -15,7 +15,7 @@ const rules = [
   },
 ] as const;
 
-const version = "1.0.0";
+const version = "1.1.0";
 
 function withRatio(prompt: string, ratio?: string) {
   if (!ratio) return prompt;
@@ -66,16 +66,48 @@ export default {
   label: "豆包视频（浏览器直连）",
   icon: "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCIgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0Ij48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImciIHgxPSIwIiB5MT0iMCIgeDI9IjEiIHkyPSIxIj48c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiMzQzZFRjAiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiM3REQzRkMiLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cmVjdCB3aWR0aD0iNjQiIGhlaWdodD0iNjQiIHJ4PSIxNiIgZmlsbD0idXJsKCNnKSIvPjxwYXRoIGQ9Ik0yNSAyMGwxOCAxMi0xOCAxMnoiIGZpbGw9IiNmZmYiIG9wYWNpdHk9Ii45NSIvPjwvc3ZnPg==",
   version,
-  readme: `用本机已登录的豆包网页出视频。\n 需要桥接服务运行（127.0.0.1:8095），并保持浏览器里 doubao.com 登录。\n 豆包走「图生视频 + 二次确认」：必须先给一张首帧图，\n 它会先回一版分镜脚本，桥接会自动确认再等出片。\n 时长/比例以豆包页面的视频卡片为准。`,
+  readme: `用本机已登录的豆包网页出视频。\n 需要桥接服务运行（127.0.0.1:8095），并保持浏览器里 doubao.com 登录。\n 豆包走「图生视频 + 二次确认」：必须先给一张首帧图，\n 它会先回一版分镜脚本，桥接会自动确认再等出片。\n 支持双图（首帧 + 尾帧），页面原生 multiple 上传。\n 时长可选 4s / 10s / 15s，比例与清晰度以豆包页面参数栏为准。\n 模型：Seedance 2.0 Mini / 2.0 Fast / 2.0 / 2.5 Flash / 2.5。`,
   rules,
   models: [
     {
-      id: "doubao-video",
-      label: "豆包视频（图生视频）",
+      id: "doubao-seedance-2-0-mini",
+      label: "豆包 Seedance 2.0 Mini（日常生成）",
       type: "video",
-      mode: ["singleImage"],
+      mode: ["singleImage", "multiImage", "startEndRequired"],
       imageRatios: ["9:16", "16:9", "1:1"],
-      durationResolutionMap: [{ duration: [5, 10], resolution: ["720P"] }],
+      durationResolutionMap: [{ duration: [4, 10, 15], resolution: ["720P"] }],
+    },
+    {
+      id: "doubao-seedance-2-0-fast",
+      label: "豆包 Seedance 2.0 Fast（快速出片）",
+      type: "video",
+      mode: ["singleImage", "multiImage", "startEndRequired"],
+      imageRatios: ["9:16", "16:9", "1:1"],
+      durationResolutionMap: [{ duration: [4, 10, 15], resolution: ["720P"] }],
+    },
+    {
+      id: "doubao-seedance-2-0",
+      label: "豆包 Seedance 2.0（进阶画面）",
+      type: "video",
+      mode: ["singleImage", "multiImage", "startEndRequired"],
+      imageRatios: ["9:16", "16:9", "1:1"],
+      durationResolutionMap: [{ duration: [4, 10, 15], resolution: ["720P"] }],
+    },
+    {
+      id: "doubao-seedance-2-5-flash",
+      label: "豆包 Seedance 2.5 Flash（高性价比）",
+      type: "video",
+      mode: ["singleImage", "multiImage", "startEndRequired"],
+      imageRatios: ["9:16", "16:9", "1:1"],
+      durationResolutionMap: [{ duration: [4, 10, 15], resolution: ["720P"] }],
+    },
+    {
+      id: "doubao-seedance-2-5",
+      label: "豆包 Seedance 2.5（旗舰质量）",
+      type: "video",
+      mode: ["singleImage", "multiImage", "startEndRequired"],
+      imageRatios: ["9:16", "16:9", "1:1"],
+      durationResolutionMap: [{ duration: [4, 10, 15], resolution: ["720P"] }],
     },
   ] satisfies ProviderModel[],
   async generateVideo(this: ProviderContext, request: VideoRequest): Promise<MediaAsset[]> {
@@ -85,18 +117,19 @@ export default {
     const frames: string[] = [];
     if (request.firstFrame) frames.push(await toDataUrl(this, request.firstFrame));
     if (request.lastFrame) frames.push(await toDataUrl(this, request.lastFrame));
-    for (const image of (request.images ?? []).slice(0, 1 - frames.length)) {
+    for (const image of (request.images ?? []).slice(0, 4 - frames.length)) {
       frames.push(await toDataUrl(this, image));
     }
+    const model = typeof request.model === "string" ? request.model.trim() : "";
 
     const response = await this.tool.fetch(`${baseUrl}/v1/videos/generations`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        model: "doubao-video",
+        model: model || "doubao-seedance-2-0-mini",
         prompt: withRatio(translateRefs(request.prompt), request.ratio),
         images: frames,
-        duration: request.duration ?? 5,
+        duration: request.duration ?? 10,
         ratio: request.ratio ?? "9:16",
         resolution: request.resolution ?? "720P",
       }),

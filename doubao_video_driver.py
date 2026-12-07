@@ -163,16 +163,267 @@ def _new_video_chat(tab, log):
     log("  豆包：视频模式 placeholder=%s" % ph)
     if "视频" not in ph:
         raise RuntimeError("豆包未进入视频模式（placeholder=%s）" % (ph or "空"))
+    # 参数栏（模型/时长）比编辑器晚挂载，先等它
+    _wait_params_bar(tab, log)
     return ph
 
 
-def _upload(tab, image_path, log):
+def _click_xy(tab, x, y, wait=1.0):
+    """用 CDP 派发真实鼠标事件点击坐标。
+
+    ⚠️ Radix 菜单项只认真实指针事件（带坐标）；JS 合成的 MouseEvent
+    会被忽略或点不中（实测：菜单里只有最后两项能生效）。
+    """
+    tab.send("Input.dispatchMouseEvent", type="mouseMoved", x=int(x), y=int(y), buttons=0)
+    time.sleep(0.12)
+    tab.send("Input.dispatchMouseEvent", type="mousePressed", x=int(x), y=int(y),
+             button="left", buttons=1, clickCount=1)
+    time.sleep(0.12)
+    tab.send("Input.dispatchMouseEvent", type="mouseReleased", x=int(x), y=int(y),
+             button="left", buttons=0, clickCount=1)
+    time.sleep(wait)
+
+
+def _click_js(tab, expr):
+    """用 JS 合成完整 pointer 事件序列点击。
+
+    ⚠️ 2026-12-07 实测：豆包参数栏是 Radix UI menu trigger
+    （`aria-haspopup="menu"`），只发 CDP `Input.dispatchMouseEvent` 的
+    mousePressed/mouseReleased **打不开**面板；必须走
+    pointerdown→mousedown→pointerup→mouseup→click 全序列。
+    """
+    return tab.eval(
+        "(()=>{const e=(" + expr + ");"
+        "if(!e) return 'NOT_FOUND';"
+        "for(const t of ['pointerdown','mousedown','pointerup','mouseup','click'])"
+        "{try{e.dispatchEvent(new MouseEvent(t,{bubbles:true,cancelable:true,view:window}));}"
+        "catch(err){}}"
+        "return 'CLICKED';})()")
+
+
+def _param_btn(tab, kind):
+    """找底部参数栏按钮：kind='model' → '模型 Seedance 2.0 Mini'；kind='duration' → '自动 · 10s'。"""
+    if kind == "model":
+        pat = "e.getAttribute('data-input-engine-actionbar-render-entry-key')==='video-generation-params-panel'"
+    else:
+        pat = "/^自动\\s*·\\s*\\d+\\s*s$/.test(t)"
+    return tab.eval(
+        "(()=>{const bs=document.querySelectorAll('button');"
+        "for(let i=0;i<bs.length;i++){const e=bs[i];"
+        "if(e.offsetParent===null) continue;"
+        "const t=(e.innerText||'').replace(/\\s+/g,' ').trim();"
+        "if(!t||t.length>26) continue;"
+        + ("if(e.getAttribute('data-input-engine-actionbar-render-entry-key')==='video-generation-params-panel'"
+           "&&/^模型/.test(t)) return 'FOUND';" if kind == "model"
+           else "if(/^自动\\s*·\\s*\\d+\\s*s$/.test(t)) return 'FOUND';") +
+        "}return 'NONE';})()")
+
+
+def _current_model(tab):
+    """当前模型名（底部 '模型 Seedance 2.0 Mini' 按钮里的模型部分）。"""
+    try:
+        r = tab.eval(
+            "(()=>{const bs=document.querySelectorAll('button');"
+            "for(let i=0;i<bs.length;i++){const e=bs[i];"
+            "if(e.offsetParent===null) continue;"
+            "const t=(e.innerText||'').replace(/\\s+/g,' ').trim();"
+            "if(t.indexOf('模型')===0&&t.length<40){"
+            "return t.slice(2).trim();}}"
+            "return '';})()")
+        return (r or "").strip()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _wait_params_bar(tab, log, tries=20):
+    """等底部参数栏（模型/时长按钮）渲染出来。
+
+    ⚠️ 2026-12-07 实测：进入视频模式后参数栏不是立刻就绪，
+    早一步找会「找不到模型按钮」，得轮询等它挂载。
+    """
+    for i in range(tries * 4):
+        try:
+            ok = tab.eval(
+                "(()=>{const bs=document.querySelectorAll('button');"
+                "for(let i=0;i<bs.length;i++){const e=bs[i];"
+                "if(e.offsetParent===null) continue;"
+                "const t=(e.innerText||'').replace(/\\s+/g,' ').trim();"
+                "if(t.indexOf('模型')===0&&t.length<40) return 'YES';}"
+                "return 'NO';})()")
+            if ok == "YES":
+                log("  豆包：参数栏就绪（%.0fs）" % (i * 0.5))
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+        time.sleep(0.5)
+    log("  豆包：参数栏未就绪")
+    return False
+
+
+def _click_menu_item(tab, want, log, exact=True):
+    """点 Radix 菜单里文本等于 want 的项。
+
+    ⚠️ 2026-12-07 实测坑：
+    - 菜单项是 role=menuitem，首个 span 是名称（后面跟 '升级' 等角标）
+    - 点**文字 span** Radix 不选中；点 menuitem 自身中心才行
+    - JS 合成 MouseEvent 与 CDP 坐标事件各有失效场景，这里两种都试
+    返回 True 表示已点。
+    """
+    # 定位 menuitem 中心坐标
+    pos = tab.eval(
+        "(()=>{const want=" + json.dumps(want) + ";"
+        "const menus=[...document.querySelectorAll('[role=menu]')].filter(e=>e.offsetParent!==null);"
+        "for(const m of menus){"
+        "const items=m.querySelectorAll('[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox]');"
+        "for(let i=0;i<items.length;i++){const it=items[i];"
+        "if(it.offsetParent===null) continue;"
+        "const sp=it.querySelector('span');"
+        "const t=(sp?sp.textContent:(it.textContent||'')).replace(/\\s+/g,' ').trim();"
+        "if(t!==want) continue;"
+        "const rc=it.getBoundingClientRect();"
+        "if(rc.width<10||rc.height<10) continue;"
+        "return JSON.stringify({x:Math.round(rc.x+rc.width/2),y:Math.round(rc.y+rc.height/2)});}}"
+        "return 'null';})()")
+    if pos == "null" or not pos:
+        # 退化：菜单项不是 role=menuitem 时，找文本匹配的叶子元素
+        pos = tab.eval(
+            "(()=>{const want=" + json.dumps(want) + ";"
+            "const menus=[...document.querySelectorAll('[role=menu]')].filter(e=>e.offsetParent!==null);"
+            "for(const m of menus){"
+            "const all=m.querySelectorAll('span,div,button,label');"
+            "for(let i=0;i<all.length;i++){const e=all[i];"
+            "if(e.offsetParent===null) continue;"
+            "const t=(e.textContent||'').replace(/\\s+/g,' ').trim();"
+            "if(t.toLowerCase()!==want.toLowerCase()) continue;"
+            "const rc=e.getBoundingClientRect();"
+            "if(rc.width<10||rc.height<10) continue;"
+            "return JSON.stringify({x:Math.round(rc.x+rc.width/2),y:Math.round(rc.y+rc.height/2)});}}"
+            "return 'null';})()")
+    if pos == "null" or not pos:
+        return False
+    o = json.loads(pos)
+    # 策略 1：JS 合成事件（点 menuitem 本身）
+    tab.eval(
+        "(()=>{const want=" + json.dumps(want) + ";"
+        "const menus=[...document.querySelectorAll('[role=menu]')].filter(e=>e.offsetParent!==null);"
+        "for(const m of menus){"
+        "const items=m.querySelectorAll('[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox]');"
+        "for(let i=0;i<items.length;i++){const it=items[i];"
+        "if(it.offsetParent===null) continue;"
+        "const sp=it.querySelector('span');"
+        "const t=(sp?sp.textContent:(it.textContent||'')).replace(/\\s+/g,' ').trim();"
+        "if(t!==want) continue;"
+        "for(const ev of ['pointerdown','mousedown','pointerup','mouseup','click'])"
+        "{try{it.dispatchEvent(new MouseEvent(ev,{bubbles:true,cancelable:true,view:window}));}catch(err){}}"
+        "return 'CLICKED';}}"
+        "return 'NONE';})()")
+    time.sleep(1.2)
+    return True
+
+
+def _pick_model(tab, want, log):
+    """把模型切到 want（如 'Seedance 2.0 Mini'）。
+
+    2026-12-07 实测：下拉是 Radix menu，选项文本形如
+    'Seedance 2.5 升级 旗舰视频标杆 • 5 倍消耗'（首行是模型名，后面是描述）。
+    ⚠️ 'Seedance 2.0' 是 'Seedance 2.0 Fast' / 'Seedance 2.0 Mini' 的前缀，
+    必须**首行精确匹配**，否则会切到 Fast 或 Mini。
+    """
+    if not want:
+        return True
+    _wait_params_bar(tab, log)
+    cur = _current_model(tab)
+    if cur and cur.lower() == want.lower():
+        log("  豆包：模型已是 %s" % cur)
+        return True
+
+    # 打开模型下拉：用 JS 合成事件（实测 Radix trigger 只对这个响应；
+    # CDP 坐标点虽然会置 aria-expanded，但菜单内容不渲染）
+    r = _click_js(tab,
+                  "[...document.querySelectorAll('button')].find(e=>{"
+                  "if(e.offsetParent===null) return false;"
+                  "const t=(e.innerText||'').replace(/\\s+/g,' ').trim();"
+                  "return t.indexOf('模型')===0&&t.length<40;})")
+    if "CLICKED" not in str(r):
+        log("  豆包：找不到模型按钮（%s）" % r)
+        return False
+    time.sleep(2.0)
+
+    # 选项：菜单容器内的 menuitem，其**首个 span 的文本**等于模型名
+    # ⚠️ 必须点 menuitem 本身（宽 ~200px），不能点文字 span
+    if not _click_menu_item(tab, want, log):
+        log("  豆包：模型下拉里没有 %s" % want)
+        return False
+    time.sleep(2.0)
+    now = _current_model(tab)
+    ok = now.lower() == want.lower()
+    log("  豆包：切换模型 -> %s (%s)" % (now or "?", "OK" if ok else "未生效"))
+    return ok
+
+
+def _pick_duration(tab, want, log):
+    """把时长切到 want 秒（如 10）。选项文本是 '4s' / '10s' / '15s'。
+
+    2026-12-07 实测：时长按钮文本形如 '自动 · 10s'（当前值），
+    点开后是 4s / 10s / 15s 三个叶子 span。
+    """
+    want = int(want or 0)
+    if want <= 0:
+        return True
+    _wait_params_bar(tab, log)
+    cur = tab.eval(
+        "(()=>{const bs=document.querySelectorAll('button');"
+        "for(let i=0;i<bs.length;i++){const e=bs[i];"
+        "if(e.offsetParent===null) continue;"
+        "const t=(e.innerText||'').replace(/\\s+/g,' ').trim();"
+        "if(t.indexOf('自动')<0||t.indexOf('s')<0||t.length>20) continue;"
+        "const m=t.match(/([0-9]+)s/);"
+        "if(m) return m[1];}return '';})()")
+    if cur and str(cur) == str(want):
+        log("  豆包：时长已是 %ss" % want)
+        return True
+
+    # 打开时长面板：用 JS 合成事件（同模型下拉，Radix trigger 特性）
+    r = _click_js(tab,
+                  "[...document.querySelectorAll('button')].find(e=>{"
+                  "if(e.offsetParent===null) return false;"
+                  "const t=(e.innerText||'').replace(/\\s+/g,' ').trim();"
+                  "return t.indexOf('自动')===0&&t.indexOf('s')>0&&t.length<20;})")
+    if "CLICKED" not in str(r):
+        log("  豆包：找不到时长按钮（%s）" % r)
+        return False
+    time.sleep(2.0)
+
+    if not _click_menu_item(tab, str(want) + "s", log):
+        log("  豆包：时长选项里没有 %ss" % want)
+        return False
+    time.sleep(1.5)
+    now = tab.eval(
+        "(()=>{const bs=document.querySelectorAll('button');"
+        "for(let i=0;i<bs.length;i++){const e=bs[i];"
+        "if(e.offsetParent===null) continue;"
+        "const t=(e.innerText||'').replace(/\\s+/g,' ').trim();"
+        "if(t.indexOf('自动')<0||t.indexOf('s')<0||t.length>20) continue;"
+        "const m=t.match(/([0-9]+)s/);"
+        "if(m) return m[1];}return '';})()")
+    ok = str(now) == str(want)
+    log("  豆包：切换时长 -> %ss (%s)" % (now or "?", "OK" if ok else "未生效"))
+    return ok
+
+
+def _upload(tab, image_paths, log):
+    """上传参考图（支持 1~4 张，多图参考）。
+
+    ⚠️ `input[data-testid="upload-file-input"]` 原生 multiple=true，
+    一次传多个本地路径即可（2026-12-07 实测）。
+    """
+    image_paths = list(image_paths)
     doc = tab.send("DOM.getDocument", depth=1)
     nid = tab.send("DOM.querySelector", nodeId=doc["root"]["nodeId"],
                    selector='input[data-testid="upload-file-input"]')
     if not nid.get("nodeId"):
         raise RuntimeError("找不到 upload-file-input")
-    tab.send("DOM.setFileInputFiles", files=[image_path], nodeId=nid["nodeId"])
+    tab.send("DOM.setFileInputFiles", files=image_paths, nodeId=nid["nodeId"])
     # 等缩略图出现（blob: src）
     for _ in range(20):
         time.sleep(1.5)
@@ -181,8 +432,8 @@ def _upload(tab, image_path, log):
                 "(()=>{const c=document.querySelector('[data-testid=\"chat_input_input\"]');"
                 "if(!c) return '-1';let z=c;for(let i=0;i<8&&z;i++)z=z.parentElement;"
                 "return z?String(z.querySelectorAll('img').length):'-1'})()")
-            if int(n) >= 1:
-                log("  豆包：图片已挂载（等待上传完成…）")
+            if int(n) >= len(image_paths):
+                log("  豆包：图片已挂载 %s 张（等待上传完成…）" % n)
                 break
         except Exception:  # noqa: BLE001
             pass
@@ -210,12 +461,18 @@ def _card_count(tab):
         return 0
 
 
-def _generate_video_legacy(image_path, motion_prompt, timeout=GEN_TIMEOUT, log=print):
+def _generate_video_legacy(image_paths, motion_prompt, timeout=GEN_TIMEOUT, log=print,
+                            model="", duration=0):
     """图生视频，返回视频 bytes（原实现）。"""
     tab, url0 = _tab(log)
     try:
         _new_video_chat(tab, log)
-        _upload(tab, image_path, log)
+        # 参数栏：模型 + 时长（必须在上传前定好，页面会随图片数变化）
+        if model:
+            _pick_model(tab, model, log)
+        if duration:
+            _pick_duration(tab, duration, log)
+        _upload(tab, image_paths, log)
         _paste(tab, motion_prompt)
         r = _send(tab)
         log("  豆包：脚本发送 %s" % r)
@@ -315,17 +572,20 @@ def _tail(tab):
 
 # ---------------------------------------------------------------- 统一接口
 def generate_video(prompt, refs=None, duration=5, ratio="9:16", resolution="720P",
-                   timeout=900, log=print):
+                   timeout=900, log=print, model=""):
     """桥接统一接口，返回 [(bytes, "mp4")]。
 
     豆包视频是**图生视频 + 二次确认**：先给首帧图和运动描述，它会回一版分镜脚本，
-    再发「确认」才开始生成。所以必须有 1 张首帧图。
-    （时长/比例由豆包自己的视频卡片决定，这里只透传，实际以页面为准。）
+    再发「确认」才开始生成。所以至少有 1 张图。
+    2026-12-07：支持多图（最多4张）、显式模型（如 Seedance 2.0 Mini）、
+    显式时长（10s）。模型/时长由页面参数栏设置。
     """
     refs = [str(p) for p in (refs or []) if p]
     if not refs:
         raise RuntimeError("豆包视频需要 1 张参考图（首帧）")
-    data = _generate_video_legacy(refs[0], prompt, timeout=timeout, log=log)
+    refs = refs[:4]  # 豆包多图参考上限 4 张
+    data = _generate_video_legacy(refs, prompt, timeout=timeout, log=log,
+                                  model=model, duration=duration)
     return [(data, "mp4")]
 
 

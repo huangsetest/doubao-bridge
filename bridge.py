@@ -718,14 +718,27 @@ def generate_qianwen_video(prompt, images=None, duration=5, ratio="9:16",
     return _video_urls(outs, "qianwen")
 
 
+# Toonflow model id -> 豆包网页模型精确名（页面下拉首行精确匹配，
+# 'Seedance 2.0' 是 'Seedance 2.0 Fast'/'Seedance 2.0 Mini' 的前缀，不能前缀匹配）
+DOUBAO_MODEL_MAP = {
+    "doubao-seedance-2-0-mini": "Seedance 2.0 Mini",
+    "doubao-seedance-2-0-fast": "Seedance 2.0 Fast",
+    "doubao-seedance-2-0": "Seedance 2.0",
+    "doubao-seedance-2-5-flash": "Seedance 2.5 Flash",
+    "doubao-seedance-2-5": "Seedance 2.5",
+}
+
+
 def generate_doubao_video(prompt, images=None, duration=5, ratio="9:16",
-                          resolution="720P"):
+                          resolution="720P", model=None):
     """豆包视频：图生视频（对话式，需要二次确认脚本）。"""
     p = _video_prompt(prompt)
-    refs = _materialize_refs(images, limit=1) if images else []
+    refs = _materialize_refs(images, limit=4) if images else []  # 多图参考（上限4）
+    want_model = DOUBAO_MODEL_MAP.get((model or "").strip().lower(), "")
     with GEN_LOCK:
         outs = doubao_video_driver.generate_video(
             prompt=p, refs=refs or None, duration=duration, ratio=ratio,
+            model=want_model,
             timeout=int(os.environ.get("DOUBAO_VIDEO_TIMEOUT", "900")),
             log=log)
     return _video_urls(outs, "doubao")
@@ -872,9 +885,12 @@ VIDEO_FUNCS = {
 def video_engine_of(model):
     """把 model 名映射成视频引擎；认不出返回空串。"""
     m = (model or "").lower()
-    # qianwen-* 前缀优先：'qianwen-seedance' 必须走千问，不能被下面的 seedance→即梦 抢走
+    # 厂商前缀优先：'qianwen-seedance' 必须走千问、'doubao-seedance' 必须走豆包，
+    # 不能被下面的 seedance→即梦 抢走
     if m.startswith("qianwen-"):
         return "qianwen"
+    if m.startswith("doubao-"):
+        return "doubao"
     if "xiangongyun" in m or "仙宫云" in m or "xg-h3" in m:
         return "xiangongyunVideo"
     if "libtv" in m:
@@ -917,6 +933,8 @@ def generate_video_with_fallback(prompt, engine="", images=None, duration=5,
             kwargs = dict(images=images, duration=duration, ratio=ratio, resolution=resolution)
             if e == "qianwen" and model:
                 kwargs["model"] = model  # 只有千问支持显式子模型
+            elif e == "doubao" and model:
+                kwargs["model"] = model  # 豆包支持 Seedance 子模型
             urls = VIDEO_FUNCS[e](prompt, **kwargs)
             if urls:
                 return urls, e, len(errors) + 1
