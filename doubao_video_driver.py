@@ -89,10 +89,16 @@ def _click_video_skill(tab, log):
 
 
 def _open_skill_panel(tab, log):
-    """展开「技能」面板（「视频生成」藏在里面）。"""
+    """展开「技能」面板（「视频生成」藏在里面）。
+
+    2026-12-07 豆包改版：侧栏「技能」被收进「更多技能」，不再有精确等于「技能」
+    的可见按钮。按 技能 / 更多技能 顺序找，兼容新旧版。
+    """
     r = tab.eval(
-        "(()=>{const b=[...document.querySelectorAll('button,[role=button]')]"
-        ".find(e=>(e.innerText||'').trim()==='技能'&&e.offsetParent!==null);"
+        "(()=>{const bs=[...document.querySelectorAll('button,[role=button]')]"
+        ".filter(e=>e.offsetParent!==null);"
+        "let b=bs.find(e=>(e.innerText||'').trim()==='技能');"
+        "if(!b) b=bs.find(e=>(e.innerText||'').trim()==='更多技能');"
         "if(!b) return 'NO_SKILL_BTN';b.click();return 'CLICKED'})()")
     log("  豆包：展开技能面板 -> %s" % r)
     return r
@@ -114,7 +120,8 @@ def _wait_ready(tab, log, tries=30):
             ok = tab.eval(
                 "(()=>{const ed=document.querySelector('[contenteditable=\"true\"]');"
                 "const sk=[...document.querySelectorAll('button,[role=button]')]"
-                ".some(e=>(e.innerText||'').trim()==='技能'&&e.offsetParent!==null);"
+                ".filter(e=>e.offsetParent!==null)"
+                ".some(e=>/^(技能|更多技能)$/.test((e.innerText||'').trim()));"
                 "return (ed&&sk)?'READY':'WAIT'})()")
             if ok == "READY":
                 log("  豆包：页面就绪（%ds）" % ((i + 1) * 2))
