@@ -15,7 +15,9 @@ const rules = [
   },
 ] as const;
 
-const version = "1.0.0";
+const version = "1.2.0";
+
+const RATIOS = ["16:9", "9:16", "4:3", "3:4", "1:1", "21:9"];
 
 function withRatio(prompt: string, ratio?: string) {
   if (!ratio) return prompt;
@@ -66,22 +68,79 @@ export default {
   label: "小云雀视频（浏览器直连）",
   icon: "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCIgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0Ij48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImciIHgxPSIwIiB5MT0iMCIgeDI9IjEiIHkyPSIxIj48c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiNGMDg1MUUiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiNGQ0QzNEQiLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cmVjdCB3aWR0aD0iNjQiIGhlaWdodD0iNjQiIHJ4PSIxNiIgZmlsbD0idXJsKCNnKSIvPjxwYXRoIGQ9Ik0yNSAyMGwxOCAxMi0xOCAxMnoiIGZpbGw9IiNmZmYiIG9wYWNpdHk9Ii45NSIvPjwvc3ZnPg==",
   version,
-  readme: `用本机已登录的小云雀网页出视频（xiaoyunque.com → 视频生成）。\n 需要桥接服务运行（127.0.0.1:8095），并保持浏览器里 xiaoyunque.com 登录。\n 注意：小云雀官方 CLI 需要会员（generate_ak 返回「非vip用户」），\n 这里走网页 Agent 对话式生成，按积分扣费。`,
+  readme: `用本机已登录的小云雀网页出视频（xiaoyunque.com → 视频生成）。\n 需要桥接服务运行（127.0.0.1:8095），并保持浏览器里 xiaoyunque.com 登录。\n 已按「只用免费可用」筛选：只列非 VIP 且非会员锁的 8 个型号\n （Seedance 2.5 / 2.5 Flash / 2.5 Draft / 2.0 Mini ×2 / 1.0 Fast / Wan 3.0 / HappyHorse 1.1）。\n 已排除：Seedance 2.0、Seedance 2.0 Fast（VIP）、影灵4.0（实测弹「升级会员即可解锁」）。\n 网页 Agent 对话式生成，按积分扣费。`,
   rules,
   models: [
     {
-      id: "xiaoyunque-video",
-      label: "小云雀视频（Agent 对话式）",
+      id: "xyq-seedance-2-5-flash",
+      label: "Seedance 2.5 Flash（极速 · 低成本）",
       type: "video",
       mode: ["text", "singleImage", "multiImage", "startEndRequired"],
-      imageRatios: ["9:16", "16:9", "1:1"],
-      durationResolutionMap: [{ duration: [5, 10], resolution: ["720P"] }],
+      imageRatios: RATIOS,
+      durationResolutionMap: [{ duration: [4, 10, 30], resolution: ["480P", "720P"] }],
+    },
+    {
+      id: "xyq-seedance-2-5",
+      label: "Seedance 2.5（标准版）",
+      type: "video",
+      mode: ["text", "singleImage", "multiImage", "startEndRequired"],
+      imageRatios: RATIOS,
+      durationResolutionMap: [{ duration: [4, 10, 30], resolution: ["480P", "720P", "1080P"] }],
+    },
+    {
+      id: "xyq-seedance-2-5-draft",
+      label: "Seedance 2.5 Draft（480P 样片）",
+      type: "video",
+      mode: ["text", "singleImage", "multiImage", "startEndRequired"],
+      imageRatios: RATIOS,
+      durationResolutionMap: [{ duration: [4, 10, 30], resolution: ["480P"] }],
+    },
+    {
+      id: "xyq-seedance-2-0-mini",
+      label: "Seedance 2.0 Mini（体验版 · 积分低）",
+      type: "video",
+      mode: ["text", "singleImage", "multiImage", "startEndRequired"],
+      imageRatios: RATIOS,
+      durationResolutionMap: [{ duration: [4, 10], resolution: ["480P", "720P"] }],
+    },
+    {
+      id: "xyq-seedance-2-0-mini-lite",
+      label: "Seedance 2.0 Mini（轻量通道 · 可用1次）",
+      type: "video",
+      mode: ["text", "singleImage", "multiImage", "startEndRequired"],
+      imageRatios: RATIOS,
+      durationResolutionMap: [{ duration: [4, 10], resolution: ["480P", "720P"] }],
+    },
+    {
+      id: "xyq-seedance-1-0-fast",
+      label: "Seedance 1.0 Fast（文生/首帧 · 轻量）",
+      type: "video",
+      mode: ["text", "singleImage"],
+      imageRatios: RATIOS,
+      durationResolutionMap: [{ duration: [4, 10], resolution: ["480P", "720P"] }],
+    },
+    {
+      id: "xyq-wan-3-0",
+      label: "Wan 3.0（文件/链接转视频）",
+      type: "video",
+      mode: ["text", "singleImage"],
+      imageRatios: RATIOS,
+      durationResolutionMap: [{ duration: [4, 10], resolution: ["480P", "720P"] }],
+    },
+    {
+      id: "xyq-happyhorse-1-1",
+      label: "HappyHorse 1.1（多图参考 · 多主体）",
+      type: "video",
+      mode: ["text", "singleImage", "multiImage"],
+      imageRatios: RATIOS,
+      durationResolutionMap: [{ duration: [4, 10], resolution: ["480P", "720P"] }],
     },
   ] satisfies ProviderModel[],
   async generateVideo(this: ProviderContext, request: VideoRequest): Promise<MediaAsset[]> {
     const baseUrl = (this.config.baseUrl?.trim() || "http://127.0.0.1:8095").replace(/\/$/, "");
     const signal = AbortSignal.any([AbortSignal.timeout(20 * 60_000), ...(this.signal ? [this.signal] : [])]);
 
+    const modelId = (typeof request.model === "string" && request.model.trim()) || "xyq-seedance-2-5-flash";
     const frames: string[] = [];
     if (request.firstFrame) frames.push(await toDataUrl(this, request.firstFrame));
     if (request.lastFrame) frames.push(await toDataUrl(this, request.lastFrame));
@@ -93,7 +152,8 @@ export default {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        model: "xiaoyunque-video",
+        model: modelId,
+        mode: request.firstFrame && request.lastFrame ? "startEnd" : "reference",
         prompt: withRatio(translateRefs(request.prompt), request.ratio),
         images: frames,
         duration: request.duration ?? 5,

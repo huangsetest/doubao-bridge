@@ -118,7 +118,7 @@ def _thumb_count(tab):
         return int(tab.eval(
             "(()=>{const e=document.querySelector(%s);"
             "if(!e) return '-1';let z=e;"
-            "for(let i=0;i<10&&z;i++){if((z.innerText||'').includes('比例'))break;z=z.parentElement;}"
+            "for(let i=0;i<10&&z;i++){if(/[0-9]+秒.?·.?[0-9]{3}P|4K/.test(z.innerText||''))break;z=z.parentElement;}"
             "if(!z) return '-1';"
             "const imgs=[...z.querySelectorAll('img')].filter(m=>{"
             "const r=m.getBoundingClientRect();return r.width>20&&r.width<=120&&r.height<=120;});"
@@ -147,7 +147,7 @@ def _set_param(tab, name, want, log):
     opened = tab.eval(
         "(()=>{const b=[...document.querySelectorAll('button')].find(x=>{"
         "const t=(x.innerText||'').replace(/\\s+/g,' ');"
-        "return t.includes('SD')&&t.includes('比例')&&x.offsetParent;});"
+        "return /[0-9]+秒.?·.?[0-9]{3}P|4K/.test(t)&&t.length<80&&x.offsetParent;});"
         "if(!b) return 'NO_BAR';b.click();return 'OK'})()")
     if opened != "OK":
         log("  小云雀：参数行未找到，%s 保持默认" % name)
@@ -166,7 +166,7 @@ def _set_param(tab, name, want, log):
     cur = tab.eval(
         "(()=>{const b=[...document.querySelectorAll('button')].find(x=>{"
         "const t=(x.innerText||'').replace(/\\s+/g,' ');"
-        "return t.includes('比例')&&x.offsetParent;});"
+        "return /[0-9]+秒.?·.?[0-9]{3}P|4K/.test(t)&&x.offsetParent;});"
         "return b?(b.innerText||'').replace(/\\s+/g,' '):''})()")
     ok = str(want) in (cur or "")
     log("  小云雀：%s -> %s（%s）" % (name, want, "OK" if ok else "未生效，保持页面默认"))
@@ -174,6 +174,262 @@ def _set_param(tab, name, want, log):
     tab.eval("document.body.click()")
     time.sleep(0.5)
     return ok
+
+
+
+# ---------------------------------------------------------------- 型号 / 模式
+# Toonflow model id -> 页面上型号行的文字 token 序列（2026-12-07 从弹层抓取）
+XYQ_MODELS = {
+    "xyq-seedance-2-5-flash": ["Seedance", "2.5", "Flash"],
+    "xyq-seedance-2-5": ["Seedance", "2.5"],
+    "xyq-seedance-2-5-draft": ["Seedance", "2.5", "Draft"],
+    "xyq-seedance-2-0-mini": ["Seedance", "2.0", "Mini", "体验版"],
+    "xyq-seedance-2-0-mini-lite": ["Seedance", "2.0", "Mini", "可用1次"],
+    "xyq-seedance-1-0-fast": ["Seedance", "1.0", "Fast"],
+    "xyq-wan-3-0": ["Wan", "3.0"],
+    "xyq-happyhorse-1-1": ["HappyHorse", "1.1"],
+}
+
+# 判断「型号名是否还有更细的变体」——用于避免 Seedance 2.5 误命中 2.5 Flash
+_VARIANT_TOKENS = {"Flash", "Draft", "Fast", "Mini", "VIP", "Pro", "Turbo",
+                   "体验版", "可用1次", "Preview"}
+
+XYQ_MODES = {"reference": "参考生成", "startEnd": "首尾帧",
+             "edit": "视频编辑", "extend": "视频延长"}
+
+
+# 参数条文字形如「SD 2.5 比例 · 10秒 · 720P」或「影灵4.0 16:9 · 10秒 · 720P」
+BAR_JS = ("(()=>{const bs=[...document.querySelectorAll('button')].filter(x=>{"
+          "const t=(x.innerText||'').replace(/\\s+/g,' ');"
+          "return /[0-9]+秒.?·.?[0-9]{3}P|4K/.test(t)&&t.length<80&&x.offsetParent;});"
+          "return bs.length?bs[bs.length-1]:null})()")
+
+
+def _bar_text(tab):
+    return tab.eval(
+        "(()=>{const bs=[...document.querySelectorAll('button')].filter(x=>{"
+        "const t=(x.innerText||'').replace(/\\s+/g,' ');"
+        "return /[0-9]+秒.?·.?[0-9]{3}P|4K/.test(t)&&x.offsetParent;});"
+        "return bs.length?bs[bs.length-1].innerText.replace(/\\s+/g,' '):''})()") or ""
+
+
+def _params_open(tab):
+    return tab.eval(
+        "(()=>{const bs=[...document.querySelectorAll('button')].filter(x=>{"
+        "const t=(x.innerText||'').replace(/\\s+/g,' ');"
+        "return /[0-9]+秒.?·.?[0-9]{3}P|4K/.test(t)&&t.length<80&&x.offsetParent;});"
+        "if(!bs.length) return 'NO_BAR';"
+        "const b=bs[bs.length-1];"
+        "return b.getAttribute('aria-expanded')==='true'?'1':'0'})()")
+
+
+def _open_params(tab, tries=25):
+    """保证参数弹层处于展开态（用 aria-expanded 判断，避免点两次又关掉）。"""
+    for _ in range(tries):
+        st = _params_open(tab)
+        if st == "1":
+            time.sleep(0.8)
+            return True
+        if st == "0":
+            tab.eval(
+                "(()=>{const bs=[...document.querySelectorAll('button')].filter(x=>{"
+                "const t=(x.innerText||'').replace(/\\s+/g,' ');"
+                "return /[0-9]+秒.?·.?[0-9]{3}P|4K/.test(t)&&t.length<80&&x.offsetParent;});"
+                "bs[bs.length-1].click();return 1})()")
+            time.sleep(1.5)
+            if _params_open(tab) == "1":
+                return True
+        time.sleep(1.5)
+    return False
+
+
+def _close_params(tab):
+    for _ in range(3):
+        if _params_open(tab) != "1":
+            break
+        tab.eval(
+            "(()=>{const bs=[...document.querySelectorAll('button')].filter(x=>{"
+            "const t=(x.innerText||'').replace(/\\s+/g,' ');"
+            "return /[0-9]+秒.?·.?[0-9]{3}P|4K/.test(t)&&t.length<80&&x.offsetParent;});"
+            "bs[bs.length-1].click();return 1})()")
+        time.sleep(1.2)
+
+
+def _mouse_click(tab, x, y):
+    tab.send("Input.dispatchMouseEvent", type="mouseMoved", x=int(x), y=int(y), buttons=0)
+    time.sleep(0.2)
+    tab.send("Input.dispatchMouseEvent", type="mousePressed", x=int(x), y=int(y),
+             button="left", buttons=1, clickCount=1)
+    time.sleep(0.1)
+    tab.send("Input.dispatchMouseEvent", type="mouseReleased", x=int(x), y=int(y),
+             button="left", buttons=0, clickCount=1)
+    time.sleep(0.6)
+
+
+def _rect_of(tab, js):
+    r = tab.eval(js)
+    if not r or r == "null":
+        return None
+    try:
+        d = json.loads(r)
+    except Exception:  # noqa: BLE001
+        return None
+    if not d.get("w") or d["w"] < 2:
+        return None
+    return d
+
+
+def _click_by_js(tab, js, log=None):
+    d = _rect_of(tab, js)
+    if not d:
+        return False
+    _mouse_click(tab, d["x"], d["y"])
+    return True
+
+
+# ---------------------------------------------------------------- 各项选择
+def _pick_model(tab, model_id, log):
+    """型号列表是可滚动 button 列表（aria-pressed 标记选中）。
+
+    ⚠️ 实测：列表只渲染视口内的行，影灵4.0/Wan/HappyHorse 在下方要靠滚动；
+    直接按 DOM 坐标点会点空。必须先 scrollIntoView 再取 rect。
+    """
+    sig = XYQ_MODELS.get((model_id or "").strip().lower())
+    if not sig:
+        log("  小云雀：未知型号 %s，保持默认" % model_id)
+        return False
+    if not _open_params(tab):
+        log("  小云雀：参数弹层打不开，型号保持默认")
+        return False
+    js = r"""(()=>{
+      const sig=%s, variants=%s;
+      const norm=(s)=>String(s||'').replace(/\s+/g,' ').trim();
+      const all=[...document.querySelectorAll('button')].filter(b=>{
+        const raw=norm(b.innerText||'');
+        if(!b.offsetParent||!raw||raw.length>160) return false;
+        const toks=raw.split(' ').filter(Boolean);
+        for(let i=0;i<sig.length;i++){ if(toks[i]!==sig[i]) return false; }
+        const nxt=toks[sig.length];
+        if(nxt&&variants.indexOf(nxt)>=0) return false;
+        return true;});
+      if(!all.length) return 'null';
+      all.sort((a,b)=>norm(a.innerText).length-norm(b.innerText).length);
+      const row=all[0];
+      row.scrollIntoView({block:'center'});
+      return 'SCROLLED '+norm(row.innerText).slice(0,32);
+    })()""" % (json.dumps(sig, ensure_ascii=False),
+               json.dumps(sorted(_VARIANT_TOKENS), ensure_ascii=False))
+    r = tab.eval(js)
+    if r == "null":
+        log("  小云雀：型号列表里没找到 %s" % model_id)
+        return False
+    time.sleep(1)
+    # 重新取滚动后的坐标并点行中心
+    d = _rect_of(tab, r"""(()=>{
+      const sig=%s, variants=%s;
+      const norm=(s)=>String(s||'').replace(/\s+/g,' ').trim();
+      const all=[...document.querySelectorAll('button')].filter(b=>{
+        const raw=norm(b.innerText||'');
+        if(!b.offsetParent||!raw||raw.length>160) return false;
+        const toks=raw.split(' ').filter(Boolean);
+        for(let i=0;i<sig.length;i++){ if(toks[i]!==sig[i]) return false; }
+        const nxt=toks[sig.length];
+        if(nxt&&variants.indexOf(nxt)>=0) return false;
+        return true;});
+      if(!all.length) return 'null';
+      all.sort((a,b)=>norm(a.innerText).length-norm(b.innerText).length);
+      const r=all[0].getBoundingClientRect();
+      if(r.top<45||r.bottom>600) return 'null';
+      return JSON.stringify({x:r.left+r.width/2, y:r.top+r.height/2, w:Math.round(r.width)});
+    })()""" % (json.dumps(sig, ensure_ascii=False),
+               json.dumps(sorted(_VARIANT_TOKENS), ensure_ascii=False)))
+    if not d:
+        log("  小云雀：型号行滚动后仍不可点（%s）" % model_id)
+        return False
+    _mouse_click(tab, d["x"], d["y"])
+    time.sleep(1.5)
+    pressed = tab.eval(r"""(()=>{
+      const sig=%s, variants=%s;
+      const norm=(s)=>String(s||'').replace(/\s+/g,' ').trim();
+      const all=[...document.querySelectorAll('button')].filter(b=>{
+        const raw=norm(b.innerText||'');
+        if(!b.offsetParent||!raw||raw.length>160) return false;
+        const toks=raw.split(' ').filter(Boolean);
+        for(let i=0;i<sig.length;i++){ if(toks[i]!==sig[i]) return false; }
+        const nxt=toks[sig.length];
+        if(nxt&&variants.indexOf(nxt)>=0) return false;
+        return true;});
+      if(!all.length) return 'NO_ROW';
+      all.sort((a,b)=>norm(a.innerText).length-norm(b.innerText).length);
+      return all[0].getAttribute('aria-pressed')||'none';
+    })()""" % (json.dumps(sig, ensure_ascii=False),
+               json.dumps(sorted(_VARIANT_TOKENS), ensure_ascii=False)))
+    ok = str(pressed) == "true"
+    log("  小云雀：型号 -> %s（%s）" % (model_id, "已选中" if ok else "未选中"))
+    return ok
+
+
+def _pick_simple(tab, want, log, label, scope_kw=None):
+    """在弹层里按文字精确点（模式/比例/分辨率都是 role=radio 的按钮）。"""
+    if not _open_params(tab):
+        log("  小云雀：参数弹层打不开（%s）" % label)
+        return False
+    js = r"""(()=>{
+      const want=%s, scope=%s;
+      const cands=[];
+      for(const b of document.querySelectorAll('button,[role=radio],[role=option]')){
+        if(!b.offsetParent) continue;
+        const raw=(b.innerText||'').replace(/\s+/g,' ').trim();
+        if(raw!==want) continue;
+        const r=b.getBoundingClientRect();
+        if(r.width<20||r.top<40) continue;
+        if(scope && r.left < 700) continue;
+        cands.push({x:r.left+r.width/2, y:r.top+r.height/2, w:Math.round(r.width)});
+      }
+      if(!cands.length) return 'null';
+      cands.sort((a,b)=>a.w-b.w);
+      return JSON.stringify(cands[0]);
+    })()""" % (json.dumps(want, ensure_ascii=False),
+               "true" if scope_kw else "false")
+    d = _rect_of(tab, js)
+    if not d:
+        log("  小云雀：%s 选项 %s 没找到" % (label, want))
+        return False
+    _mouse_click(tab, d["x"], d["y"])
+    time.sleep(0.8)
+    log("  小云雀：%s -> %s" % (label, want))
+    return True
+
+
+def _pick_mode(tab, mode, log):
+    want = XYQ_MODES.get(mode or "reference", "参考生成")
+    return _pick_simple(tab, want, log, "模式")
+
+
+def _pick_ratio(tab, ratio, log):
+    return _pick_simple(tab, ratio, log, "比例")
+
+
+def _pick_resolution(tab, res, log):
+    return _pick_simple(tab, res, log, "分辨率")
+
+
+def _pick_duration(tab, seconds, log):
+    """时长：滑杆 + 数字输入框（INPUT 在 label[class*=DurationStandaloneInput]）。"""
+    if not _open_params(tab):
+        log("  小云雀：参数弹层打不开（时长）")
+        return False
+    r = tab.eval(
+        "(()=>{const lab=document.querySelector('[class*=DurationStandaloneInput]');"
+        "if(!lab) return 'NO_INPUT';const i=lab.querySelector('input');if(!i) return 'NO_INPUT';"
+        "const set=Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value').set;"
+        "i.focus();set.call(i,%s);"
+        "i.dispatchEvent(new Event('input',{bubbles:true}));"
+        "i.dispatchEvent(new Event('change',{bubbles:true}));"
+        "i.blur();return 'SET '+(i.value||'')})()" % json.dumps(str(int(seconds))))
+    time.sleep(1)
+    log("  小云雀：时长 -> %d秒（%s）" % (int(seconds), r))
+    return str(r).startswith("SET")
 
 
 def _send(tab, log):
@@ -187,7 +443,7 @@ def _send(tab, log):
         "(()=>{"
         "const bar=[...document.querySelectorAll('button')].find(x=>{"
         "const t=(x.innerText||'').replace(/\\s+/g,' ');"
-        "return t.includes('SD')&&t.includes('比例')&&x.offsetParent;});"
+        "return /[0-9]+秒.?·.?[0-9]{3}P|4K/.test(t)&&t.length<80&&x.offsetParent;});"
         "if(!bar) return 'NO_BAR';"
         "const bt=Math.round(bar.getBoundingClientRect().top);"
         "const bs=[...document.querySelectorAll('button')].filter(b=>{"
@@ -252,8 +508,12 @@ def _check_error(tab):
 
 
 def generate_video(prompt, refs=None, duration=10, ratio="16:9", resolution="720P",
-                   timeout=GEN_TIMEOUT, log=print):
-    """桥接统一接口，返回 [(bytes, "mp4")]。"""
+                   timeout=GEN_TIMEOUT, log=print, model="", mode="reference"):
+    """桥接统一接口，返回 [(bytes, "mp4")]。
+
+    model: xyq-* 型号 id（见 XYQ_MODELS），空则用页面默认；
+    mode : reference(参考生成) / startEnd(首尾帧) / edit / extend。
+    """
     tab = _tab(log)
     # 刷新到 home，保证输入卡片是干净的（上一轮可能残留附件/文字）
     tab.goto(XIAOYUNQUE_URL)
@@ -261,16 +521,25 @@ def generate_video(prompt, refs=None, duration=10, ratio="16:9", resolution="720
     _wait_editor(tab, log)
     base_srcs = set(_all_video_srcs(tab))
 
+    # 先定型号 / 模式（弹层里点选），再挂图，最后定比例/分辨率/时长
+    if model:
+        _pick_model(tab, model, log)
+    if mode:
+        _pick_mode(tab, mode, log)
+
     if refs:
         _upload(tab, refs, log)
 
+    if ratio:
+        _pick_ratio(tab, ratio, log)
+    if resolution:
+        _pick_resolution(tab, resolution, log)
+    if duration:
+        _pick_duration(tab, duration, log)
+    _close_params(tab)
+
     if not _paste(tab, prompt):
         raise RuntimeError("小云雀：编辑器粘贴失败")
-
-    if duration in (5, 10):
-        _set_param(tab, "时长", "%d秒" % duration, log)
-    if ratio and ratio != "16:9":
-        _set_param(tab, "比例", ratio, log)
 
     _send(tab, log)
     _accept_consent(tab, log)

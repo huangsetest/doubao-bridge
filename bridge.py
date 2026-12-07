@@ -758,14 +758,15 @@ def generate_hunyuan_video(prompt, images=None, duration=5, ratio="9:16",
 
 
 def generate_xiaoyunque_video(prompt, images=None, duration=5, ratio="9:16",
-                              resolution="720P"):
+                              resolution="720P", model=None, mode=None):
     """小云雀视频：Agent 对话式（CLI 需会员，走网页）。"""
     p = _video_prompt(prompt)
     refs = _materialize_refs(images, limit=4) if images else []
     with GEN_LOCK:
         outs = xiaoyunque_video_driver.generate_video(
             p, refs=refs or None, duration=duration, ratio=ratio,
-            resolution=resolution,
+            resolution=resolution, model=(model or "").strip(),
+            mode=(mode or "").strip() or "reference",
             timeout=int(os.environ.get("XYQ_VIDEO_TIMEOUT", "900")),
             log=log)
     return _video_urls(outs, "xiaoyunque")
@@ -917,7 +918,7 @@ def video_engine_of(model):
 
 
 def generate_video_with_fallback(prompt, engine="", images=None, duration=5,
-                                 ratio="9:16", resolution="720P", model=""):
+                                 ratio="9:16", resolution="720P", model="", mode=""):
     """视频生成：指定引擎就只跑它，auto 时按 VIDEO_ORDER 逐个试。
 
     视频很贵也很慢，**不做静默换引擎**：最后一个失败就把真实原因抛出去，
@@ -935,6 +936,11 @@ def generate_video_with_fallback(prompt, engine="", images=None, duration=5,
                 kwargs["model"] = model  # 只有千问支持显式子模型
             elif e == "doubao" and model:
                 kwargs["model"] = model  # 豆包支持 Seedance 子模型
+            elif e == "xiaoyunque":
+                if model:
+                    kwargs["model"] = model  # 小云雀 xyq-* 型号
+                if mode:
+                    kwargs["mode"] = mode  # reference / startEnd
             urls = VIDEO_FUNCS[e](prompt, **kwargs)
             if urls:
                 return urls, e, len(errors) + 1
@@ -1903,11 +1909,12 @@ class Handler(BaseHTTPRequestHandler):
             duration = 5
         ratio = (body.get("ratio") or "").strip() or os.environ.get("VIDEO_RATIO", "9:16")
         resolution = (body.get("resolution") or "720P").strip()
+        mode = (body.get("mode") or "").strip()
 
         try:
             urls, engine, attempt = generate_video_with_fallback(
                 prompt, engine=engine, images=images, duration=duration,
-                ratio=ratio, resolution=resolution, model=model)
+                ratio=ratio, resolution=resolution, model=model, mode=mode)
         except Exception as e:  # noqa: BLE001
             log("视频生成失败: %s" % e)
             return self._send(502, {"error": {"message": str(e)}})
