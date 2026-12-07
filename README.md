@@ -182,8 +182,10 @@ taskkill /PID <pid> /F
 | `rhai-video` | runninghub.ai | 国际站 Minimax H3-RH Enhanced，生成前检查每日积分 |
 | `vidu-video` | vidu.cn | 图生视频用 Q4 预览版；文生视频自动切便宜的 Q2；生成前检查免费积分 |
 | `kling-video` | klingai.com | 可灵网页版，已注册但端到端尚未完全验证 |
+| `libtv-video` | libtv.com | 画布「首帧生成视频」，默认 Happy Horse 1.0；已提交成功，结果提取尚未端到端验证 |
 
-生图侧新增：`vidu-image`、`rhai-image` 已接入；显式指定 model 时不再静默降级到其他引擎。
+生图侧新增：`vidu-image`、`rhai-image`、`libtv-image` 已接入；显式指定 model 时不再静默降级到其他引擎。
+`libtv-image` 已实测：参考图直挂、15 积分、约 40 秒出 2K 图。
 
 ### 元宝视频上传参考图的坑
 
@@ -196,6 +198,34 @@ taskkill /PID <pid> /F
 `预览图片xxx.png` / `删除文件` 才算成功。旧版误选第 1 个，日志写「图片已挂载」
 但实际视频是纯文生；现已修复并实测首帧与参考图一致。
 
+### LibTV 上传参考图：绝对不能弹系统文件面板
+
+`libtv_driver.py` 里两条硬规则（踩过坑）：
+
+1. 只把 **当前 input 实例** 的 `click()` 改成空函数：
+   `document.querySelectorAll('input[data-canvas-file-input="true"]').forEach(i=>i.click=function(){})`
+   再点页面里的「上传」→「本地上传」，最后 `DOM.setFileInputFiles`。
+   **不要 patch `HTMLInputElement.prototype.click`**：会破坏 React 状态机，
+   生成节点会被替换成一张 384×216 的图片节点。
+2. 同时开 `Page.setInterceptFileChooserDialog(enabled=True)`，即使站点绕过补丁
+   也不会弹 OS 文件框；事件用 `Page.fileChooserOpened.backendNodeId` 接住。
+3. 节点常被右侧聊天面板挡住或滚出视口，**坐标点击会落空**；入口按钮、
+   建议按钮、「上传」/「本地上传」一律用带 `userGesture` 的 JS `.click()`。
+
+### 以后新增模型的标准流程（每次都照做）
+
+1. 用 CDP 探测站点：登录态、创作入口、节点/建议按钮、真实 file input、结果 URL。
+2. 写独立 `xxx_driver.py`，只做「开画布 → 挂参考图 → 填提示词 → 提交 → 取结果」。
+3. 在 `bridge.py` 注册：import、`VIDEO_LABEL/VIDEO_ORDER/VIDEO_FUNCS` 或
+   `ENGINES/ENGINE_LABEL/REF_CAPABLE/ENGINE_LABEL/路由分支`、`/v1/models`、`/v1/engines`。
+4. 写 Toonflow provider：文件名和 `id` 必须 camelCase（如 `libtvVideo.ts`），
+   同时复制到本机 `data/providers/` 和仓库 `providers/`。
+5. **端到端实测**：经 HTTP `/v1/images/generations` 或 `/v1/videos/generations`
+   跑一次，拿到真实文件 URL；不成功要在 README 注明「未验证」。
+6. 更新 exe（PyInstaller 重打包 `bridge_panel.py`），重启桥使新模块生效。
+7. `git add/commit/push`，再建 GitHub Release 上传新 exe。
+8. 回头更新 README 的模型表和本流程文档。
+
 ### Toonflow provider 安装
 
 仓库 `providers/` 目录里放了对应的 Toonflow 供应商文件。把它们复制到：
@@ -206,7 +236,7 @@ taskkill /PID <pid> /F
 
 重启 Toonflow 后，在图片/视频节点的模型下拉里即可看到新模型。
 
-当前 `providers/` 共 **19 个 `.ts`**，与本机
+当前 `providers/` 共 **21 个 `.ts`**（含 `libtv.ts` / `libtvVideo.ts`），与本机
 `%LOCALAPPDATA%\local.toonflow.desktop\stable\data\providers\` 一一对应。
 其中 `qianwen.ts` / `reelbox.ts` 是后来补进去的，v1.1.0 Release 的
 Source code 压缩包里没有这两个；`main` 分支已包含。

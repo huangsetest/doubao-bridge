@@ -1,0 +1,374 @@
+# -*- coding: utf-8 -*-
+"""LibTV（www.libtv.com）生图 / 生视频驱动，走夸克 CDP。
+
+关键踩坑（已实测）：
+1. 创作入口在首页：button[data-canvas-entry-key="image-generate"|"video-generate"]，
+   必须发可信鼠标事件，JS .click() 不会开新画布。
+2. 新画布可能弹「画布已在别处打开」，先点「在此编辑」并等它重载。
+3. 节点要先点建议按钮（图生图 / 首帧生成视频）才出现提示词与上传控件。
+4. 上传绝不能弹系统文件面板：先把 HTMLInputElement.prototype.click 对 file input
+   改成空函数，再点「上传」→「本地上传」，最后 DOM.setFileInputFiles 到
+   input[data-canvas-file-input="true"]。只 patch 当前 input 不够，React 会重建。
+5. 提交按钮是节点里最后一个纯数字按钮，JS .click() 可用；坐标点击会被右侧面板挡住。
+6. 生图结果在节点内的 img[src*="/sd-gen-save-img/"]，用 data-pool-key 或去掉 query 取原图。
+"""
+import json
+import os
+import re
+import time
+import urllib.request
+
+import quark_cdp as cdp
+
+HOME = "https://www.libtv.com/"
+VIDEO_MODEL = os.environ.get("LIBTV_VIDEO_MODEL", "Happy Horse 1.0")
+
+
+def _targets():
+    return cdp.targets()
+
+
+def _home_tab():
+    fallback = None
+    for x in _targets():
+        if x.get("type") == "page" and (x.get("url") or "").rstrip("/") == "https://www.libtv.com":
+            tab = cdp.Tab(x["webSocketDebuggerUrl"], timeout=40)
+            _guard(tab)
+            try:
+                if tab.eval("!!document.querySelector('button[data-canvas-entry-key]')"):
+                    return tab
+            except Exception:  # noqa: BLE001
+                pass
+            if fallback is None:
+                fallback = tab
+    if fallback is not None:
+        return fallback
+    t = cdp.new_tab(HOME)
+    time.sleep(5)
+    tab = cdp.Tab(t["webSocketDebuggerUrl"], timeout=40)
+    _guard(tab)
+    return tab
+
+
+def _click_xy(tab, r, wait=0.6):
+    if not r or "x" not in r:
+        return False
+    for typ, btn, bits in (("mouseMoved", "none", 0),
+                           ("mousePressed", "left", 1),
+                           ("mouseReleased", "left", 0)):
+        tab.send("Input.dispatchMouseEvent", type=typ, x=r["x"], y=r["y"],
+                 button=btn, buttons=bits, clickCount=1)
+    time.sleep(wait)
+    return True
+
+
+def _rect(tab, expr):
+    try:
+        return json.loads(tab.eval(
+            "(()=>{const e=%s;if(!e||!e.offsetParent)return '{}';"
+            "const r=e.getBoundingClientRect();"
+            "return JSON.stringify({x:r.x+r.width/2,y:r.y+r.height/2})})()" % expr))
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _click_text(tab, text, tags="button,div,span", wait=0.8):
+    expr = ("[...document.querySelectorAll(%s)]"
+            ".find(e=>e.offsetParent!==null&&(e.innerText||'').trim()===%s)"
+            % (json.dumps(tags), json.dumps(text)))
+    return _click_xy(tab, _rect(tab, expr), wait)
+
+
+def _new_canvas(kind, log):
+    """kind: image / video。返回新画布 Tab。"""
+    tab = _home_tab()
+    tab.send("Page.bringToFront")
+    tab.send("Emulation.setFocusEmulationEnabled", enabled=True)
+    before = {x.get("id") for x in _targets()
+              if x.get("type") == "page" and "/canvas?" in (x.get("url") or "")}
+    key = "image-generate" if kind == "image" else "video-generate"
+    # 入口按钮常被底部浮层遮挡，坐标点击会落空；带 userGesture 的 JS click 可靠
+    clicked = tab.eval("""(()=>{const b=document.querySelector('button[data-canvas-entry-key="%s"]');
+      if(!b)return 0;b.click();return 1})()""" % key)
+    if not clicked:
+        raise RuntimeError("LibTV 首页找不到创作入口 %s" % key)
+    home_id = next((x.get("id") for x in _targets()
+                    if x.get("webSocketDebuggerUrl") == tab.ws_url), None)
+    tab = None
+    for _ in range(30):
+        fresh = [x for x in _targets()
+                 if x.get("type") == "page" and "/canvas?" in (x.get("url") or "")
+                 and x.get("id") not in before]
+        if fresh:
+            tab = cdp.Tab(fresh[0]["webSocketDebuggerUrl"], timeout=60)
+            _guard(tab)
+            break
+        # 有些入口不新开标签，而是在当前标签里导航到画布
+        same = next((x for x in _targets() if x.get("id") == home_id
+                     and "/canvas?" in (x.get("url") or "")), None)
+        if same:
+            tab = cdp.Tab(same["webSocketDebuggerUrl"], timeout=60)
+            _guard(tab)
+            break
+        time.sleep(0.5)
+    # 新画布不一定马上出现，也可能点到旧标签；优先选「带建议按钮」的全新节点
+    want = "图片节点" if kind == "image" else "视频节点"
+    cands = []
+    for x in _targets():
+        if x.get("type") == "page" and "/canvas?" in (x.get("url") or ""):
+            cand = cdp.Tab(x["webSocketDebuggerUrl"], timeout=60)
+            _guard(cand)
+            cands.append(cand)
+    if tab is not None and not any(c.ws_url == tab.ws_url for c in cands):
+        cands.insert(0, tab)
+    fallback = None
+    for cand in cands:
+        try:
+            cand.send("Page.bringToFront")
+            cand.send("Emulation.setFocusEmulationEnabled", enabled=True)
+            txt = ""
+            for _ in range(12):
+                time.sleep(1)
+                txt = cand.eval("document.body.innerText") or ""
+                if "在此编辑" in txt:
+                    _click_text(cand, "在此编辑", wait=3)
+                    time.sleep(2)
+                    txt = cand.eval("document.body.innerText") or ""
+                if want in txt:
+                    break
+            if want not in txt:
+                continue
+            if fallback is None:
+                fallback = cand
+            if "尝试：" in txt or "预设提示词" in txt:
+                log("  libtv：画布 %s" % cand.eval("location.href"))
+                return cand
+        except Exception:  # noqa: BLE001
+            continue
+    if fallback is not None:
+        log("  libtv：复用画布 %s" % fallback.eval("location.href"))
+        return fallback
+    raise RuntimeError("LibTV 画布里没有 %s（请先打开一个 %s 画布）" % (want, want))
+
+
+def _node(tab, kind):
+    prefix = "i-" if kind == "image" else "v-"
+    sel = '.node-shell[data-nodeid^="%s"]' % prefix
+    if not tab.eval("!!document.querySelector(%s)" % json.dumps(sel)):
+        raise RuntimeError("LibTV 画布里没有%s节点" % ("图片" if kind == "image" else "视频"))
+    return sel
+
+
+def _open_node(tab, kind, log):
+    prefix = "i-" if kind == "image" else "v-"
+    sel = _node(tab, kind)
+
+    def ready_sel():
+        return tab.eval("""(()=>{const ns=[...document.querySelectorAll('.node-shell')]
+          .filter(n=>(n.getAttribute('data-nodeid')||'').startsWith(%s));
+          const f=ns.find(n=>/预设提示词|Lib Image|Lib Video|高级设置/.test(n.innerText||''));
+          return f?'.node-shell[data-nodeid="'+f.getAttribute('data-nodeid')+'"]':''})()"""
+                        % json.dumps(prefix)) or ""
+
+    if not ready_sel():
+        # 节点重载后是折叠的：点标题展开（可信鼠标事件，JS .click() 有时无效）
+        title = tab.eval("""(()=>{const root=document.querySelector(%s);
+          if(!root)return 'null';
+          const e=[...root.querySelectorAll('*')]
+            .find(x=>x.children.length===0&&/^(图片|视频)节点/.test((x.innerText||'').trim()));
+          if(!e||!e.getBoundingClientRect().width)return 'null';
+          const r=e.getBoundingClientRect();
+          return JSON.stringify({x:r.x+r.width/2,y:r.y+r.height/2})})()""" % json.dumps(sel))
+        if title and title != "null":
+            r = json.loads(title)
+            _click_xy(tab, r, wait=1.5)
+    want = "图生图" if kind == "image" else "首帧生成视频"
+    if want in (tab.eval("document.body.innerText") or ""):
+        # 建议按钮是 React 受控组件：JS .click() 有效，坐标点击经常落空
+        ok = tab.eval("""(()=>{const b=[...document.querySelectorAll('button,div,span')]
+          .find(e=>(e.innerText||'').trim()===%s&&e.getBoundingClientRect().width>0);
+          if(!b)return 0;b.click();return 1})()""" % json.dumps(want))
+        if not ok:
+            _click_text(tab, want, wait=2)
+        else:
+            time.sleep(2)
+    # 上传后会多出一个图片节点，必须锁定带表单的那个，不能再用前缀选择器
+    exact = ready_sel()
+    if not exact:
+        raise RuntimeError("LibTV %s节点表单没打开" % kind)
+    log("  libtv：%s节点已就绪 [%s]" % (kind, exact.split('"')[-2]))
+    return exact
+
+
+def _guard(tab):
+    """在任何上传点击之前调用：CDP 层拦截文件选择器，杜绝系统面板。
+
+    不要改 HTMLInputElement.prototype.click：LibTV 的 React 上传流程依赖真实
+    input.click() 进入「挂参考图」状态，patch 掉之后会退化成画布级上传，
+    把生成节点替换成一张图片节点。
+    """
+    try:
+        tab.send("Page.setInterceptFileChooserDialog", enabled=True)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _trusted_click(tab, expr, wait=1.0):
+    """expr 必须求值为元素；用真实鼠标事件点击（React 菜单只认可信事件）。"""
+    return _click_xy(tab, _rect(tab, expr), wait)
+
+
+def _upload(tab, sel, refs, log):
+    if not refs:
+        return
+    _guard(tab)
+    for path in refs[:3]:
+        # 只把当前 input 实例的 click() 变成空函数（历史实测唯一有效的写法）。
+        # 不要改 prototype：会破坏 React 的上传状态机，导致生成节点被图片节点替换。
+        tab.eval("""(()=>{for(const i of document.querySelectorAll(
+          'input[data-canvas-file-input="true"]')) i.click=function(){};return 1})()""")
+        # 节点可能被聊天面板挡住/滚出视口，坐标点击会落空；用带 userGesture 的 JS click
+        tab.eval("""(()=>{const n=document.querySelector(%s);if(!n)return 0;
+          const b=[...n.querySelectorAll('button')]
+            .find(x=>(x.innerText||'').trim()==='上传');
+          if(!b)return 0;b.click();return 1})()""" % json.dumps(sel))
+        time.sleep(1)
+        tab.eval("""(()=>{const b=[...document.querySelectorAll('[role=menuitem]')]
+          .find(e=>(e.innerText||'').trim()==='本地上传');
+          if(!b)return 0;b.click();return 1})()""")
+        time.sleep(0.8)
+        # 链接点开的是 file input；CDP 拦截后不会弹系统面板，只会给这个事件
+        ev = tab.wait_event("Page.fileChooserOpened", timeout=6)
+        if ev and ev.get("backendNodeId"):
+            tab.send("DOM.setFileInputFiles", files=[path],
+                     backendNodeId=ev["backendNodeId"])
+        else:
+            doc = tab.send("DOM.getDocument", depth=1)
+            node = tab.send("DOM.querySelector", nodeId=doc["root"]["nodeId"],
+                            selector='input[data-canvas-file-input="true"]')
+            if not node.get("nodeId"):
+                raise RuntimeError("LibTV 上传 input 未找到")
+            tab.send("DOM.setFileInputFiles", files=[path], nodeId=node["nodeId"])
+        time.sleep(3.5)
+    log("  libtv：参考图 %d 张已挂载（已拦截文件面板）" % min(len(refs), 3))
+
+
+def _fill(tab, sel, prompt, log):
+    ok = tab.eval("(()=>{const e=document.querySelector(%s+' [contenteditable=true]');"
+                  "if(!e)return 0;e.focus();return 1})()" % json.dumps(sel))
+    if not ok:
+        raise RuntimeError("LibTV 提示词框没找到")
+    tab.send("Input.insertText", text=prompt[:1200])
+    time.sleep(0.5)
+    log("  libtv：提示词已填 %d 字" % len(prompt))
+
+
+def _select_model(tab, sel, model, log):
+    if not model:
+        return
+    cur = tab.eval("(()=>{const t=document.querySelector(%s)?.innerText||'';"
+                   "const lines=t.split('\\n');"
+                   "const i=lines.findIndex(x=>/参考|全能参考|图片参考|文生视频|图生视频/.test(x));"
+                   "return i>0?lines[i-1].trim():''})()" % json.dumps(sel)) or ""
+    if cur == model:
+        return
+    tab.eval("(()=>{const b=[...document.querySelectorAll(%s+' button')]"
+              ".find(e=>(e.innerText||'').trim()===%s);if(b)b.click();return 1})()"
+             % (json.dumps(sel), json.dumps(cur)))
+    time.sleep(1)
+    ok = tab.eval("(()=>{const e=[...document.querySelectorAll('[role=menuitem]')]"
+                  ".find(x=>(x.innerText||'').includes(%s));if(!e)return 0;e.click();return 1})()"
+                  % json.dumps(model))
+    time.sleep(1.5)
+    log("  libtv：模型 %s -> %s" % (model, "OK" if ok else "未找到"))
+
+
+def _submit(tab, sel, log):
+    r = tab.eval("(()=>{const bs=[...document.querySelectorAll(%s+' button')]"
+                 ".filter(e=>e.offsetParent!==null&&/^\\d+$/.test((e.innerText||'').trim()));"
+                 "const b=bs[bs.length-1];if(!b)return 'NO';"
+                 "b.click();return (b.innerText||'').trim()})()" % json.dumps(sel))
+    if r == "NO":
+        raise RuntimeError("LibTV 生成按钮（积分）没找到")
+    log("  libtv：已提交，消耗 %s 积分" % r)
+    return r
+
+
+def _balance(tab):
+    m = re.search(r"2\.5Flash特惠\s*\|\s*(\d+)", tab.eval("document.body.innerText") or "")
+    return int(m.group(1)) if m else None
+
+
+def _wait_image(tab, sel, timeout, log):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        info = tab.eval("""(()=>{const n=document.querySelector(%s);if(!n)return '';
+          const im=[...n.querySelectorAll('img')].find(i=>(i.getAttribute('src')||'').includes('/sd-gen-save-img/'));
+          if(!im)return '';
+          return im.getAttribute('data-pool-key')||(im.getAttribute('src')||'').split('?')[0]})()"""
+                        % json.dumps(sel))
+        if info:
+            log("  libtv：出图（%.0fs）" % (time.time() - t0))
+            return [info]
+        txt = (tab.eval("document.body.innerText") or "")[-500:]
+        if "积分不足" in txt or "生成失败" in txt:
+            raise RuntimeError("LibTV 生图失败：%s" % txt[-160:])
+        time.sleep(5)
+    raise RuntimeError("LibTV 生图超时")
+
+
+def _wait_video(tab, sel, timeout, log):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        src = tab.eval("""(()=>{const v=[...document.querySelectorAll('video')]
+          .map(x=>x.currentSrc||x.getAttribute('src')||'').filter(Boolean);
+          if(v.length)return v[v.length-1];
+          const h=document.documentElement.outerHTML;
+          const m=h.match(/https?:[^"'\\s]+\\.mp4[^"'\\s]*/g);
+          return m&&m.length?m[m.length-1]:''})()""")
+        if src:
+            log("  libtv：出片（%.0fs）" % (time.time() - t0))
+            return [src]
+        txt = (tab.eval("document.body.innerText") or "")[-600:]
+        if "积分不足" in txt or "生成失败" in txt:
+            raise RuntimeError("LibTV 生视频失败：%s" % txt[-180:])
+        time.sleep(8)
+    raise RuntimeError("LibTV 生视频超时（页面未出现 video/mp4，需人工复核）")
+
+
+def download(url):
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "Mozilla/5.0", "Referer": "https://www.libtv.com/"})
+    return urllib.request.urlopen(req, timeout=180).read()
+
+
+def generate_image(prompt, refs=None, ratio="16:9", resolution="2K",
+                   timeout=600, log=print):
+    tab = _new_canvas("image", log)
+    sel = _open_node(tab, "image", log)
+    _upload(tab, sel, refs or [], log)
+    _fill(tab, sel, prompt, log)
+    _submit(tab, sel, log)
+    return _wait_image(tab, sel, timeout, log)
+
+
+def generate_video(prompt, refs=None, duration=5, ratio="16:9",
+                   resolution="720P", timeout=1200, log=print):
+    tab = _new_canvas("video", log)
+    sel = _open_node(tab, "video", log)
+    _select_model(tab, sel, VIDEO_MODEL, log)
+    _upload(tab, sel, refs or [], log)
+    _fill(tab, sel, prompt, log)
+    _submit(tab, sel, log)
+    return _wait_video(tab, sel, timeout, log)
+
+
+def ready():
+    try:
+        tab = _home_tab()
+        txt = tab.eval("document.body.innerText") or ""
+        return {"cdp": True, "tab": True,
+                "logged_in": "积分" in txt and "创作" in txt,
+                "balance": _balance(tab)}
+    except Exception as e:  # noqa: BLE001
+        return {"cdp": False, "tab": False, "logged_in": False, "error": str(e)}

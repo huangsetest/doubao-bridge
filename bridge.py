@@ -41,6 +41,7 @@ import kling_video_driver
 import runow_video_driver
 import rhai_video_driver
 import vidu_driver
+import libtv_driver
 import qwen_driver
 import wan_driver
 import wan27_driver
@@ -639,9 +640,9 @@ VIDEO_ENGINES = ("jimeng", "qianwen", "doubao", "hunyuan", "xiaoyunque")
 VIDEO_LABEL = {"jimeng": "即梦", "qianwen": "千问", "doubao": "豆包",
                "hunyuan": "元宝", "xiaoyunque": "小云雀", "kling": "可灵",
                "runowVideo": "Runow", "rhaiVideo": "Runow国际站",
-               "viduVideo": "Vidu"}
+               "viduVideo": "Vidu", "libtvVideo": "LibTV"}
 VIDEO_ORDER = ("jimeng", "qianwen", "doubao", "hunyuan", "xiaoyunque",
-               "kling", "runowVideo", "rhaiVideo", "viduVideo")
+               "kling", "runowVideo", "rhaiVideo", "viduVideo", "libtvVideo")
 
 
 def save_video(data, ext, engine):
@@ -802,6 +803,23 @@ def generate_vidu_video(prompt, images=None, duration=4, ratio="16:9",
     return _video_urls(out, "viduVideo")
 
 
+def generate_libtv_video(prompt, images=None, duration=5, ratio="16:9",
+                         resolution="720P"):
+    """LibTV 视频：libtv.com 画布首帧生成，默认 Happy Horse 1.0。"""
+    p = _video_prompt(prompt)
+    refs = _materialize_refs(images, limit=3) if images else []
+    with GEN_LOCK:
+        urls = libtv_driver.generate_video(
+            p, refs=refs or None, duration=int(duration or 5), ratio=ratio,
+            resolution=resolution,
+            timeout=int(os.environ.get("LIBTV_VIDEO_TIMEOUT", "1200")),
+            log=log)
+    out = []
+    for url in urls:
+        out.append((libtv_driver.download(url), "mp4"))
+    return _video_urls(out, "libtvVideo")
+
+
 VIDEO_FUNCS = {
     "jimeng": generate_jimeng_video,
     "qianwen": generate_qianwen_video,
@@ -812,12 +830,15 @@ VIDEO_FUNCS = {
     "runowVideo": generate_runow_video,
     "rhaiVideo": generate_rhai_video,
     "viduVideo": generate_vidu_video,
+    "libtvVideo": generate_libtv_video,
 }
 
 
 def video_engine_of(model):
     """把 model 名映射成视频引擎；认不出返回空串。"""
     m = (model or "").lower()
+    if "libtv" in m:
+        return "libtvVideo"
     if "vidu" in m:
         return "viduVideo"
     if "rhai" in m or "runninghub.ai" in m or "runninghub-ai" in m:
@@ -1124,21 +1145,58 @@ def generate_vidu_images(prompt, n=1, images=None):
     return urls
 
 
+# ---------------------------------------------------------------- LibTV（libtv.com）
+
+def libtv_ready():
+    try:
+        return libtv_driver.ready()
+    except Exception as e:  # noqa: BLE001
+        return {"cdp": False, "error": str(e)}
+
+
+def generate_libtv_images(prompt, n=1, images=None):
+    """LibTV 参考生图：libtv.com 画布「图生图」，参考图直挂不弹文件面板。"""
+    prompt = clean_prompt(prompt, limit=1200)
+    refs = _materialize_refs(images, limit=3)
+    m = RATIO_RE.search(prompt)
+    ratio = (m.group(1).strip() if m else os.environ.get("LIBTV_RATIO", "16:9"))
+    if ratio not in ("1:1", "16:9", "9:16", "4:3", "3:4"):
+        ratio = "16:9"
+    urls = []
+    with GEN_LOCK:
+        left = max(1, min(int(n or 1), 4))
+        while left > 0:
+            batch = libtv_driver.generate_image(
+                prompt, refs=refs or None, ratio=ratio,
+                resolution="2K",
+                timeout=int(os.environ.get("LIBTV_GEN_TIMEOUT", "600")), log=log)
+            for src in batch:
+                name, size = download(src, "https://www.libtv.com/")
+                log("libtv saved %s (%d bytes)" % (name, size))
+                urls.append("http://127.0.0.1:%d/files/%s" % (PORT, name))
+                left -= 1
+                if left <= 0:
+                    break
+            if not batch:
+                break
+    return urls
+
+
 # ---------------------------------------------------------------- 引擎调度 / 降级
 
 # 全部可选通道（供 /v1/models、/v1/engines、model 关键字路由使用）
 ENGINES = ("doubao", "qianwen", "wan", "runow", "rhai", "hunyuan", "jimeng",
-           "baidu", "wan27", "vidu")
+           "baidu", "wan27", "vidu", "libtv")
 # 自动降级顺序：wan27ai 是第三方付费站、两个 runow 会按积分计费，
 # 三者都不进默认链路，只有显式指定 model 时才用（避免静默扣费）
 AUTO_ORDER = ("doubao", "qianwen", "wan", "hunyuan", "jimeng", "baidu")
 ENGINE_LABEL = {"doubao": "豆包", "qianwen": "千问", "wan": "通义万相",
                 "runow": "RunningHub", "rhai": "RunningHub国际站",
                 "hunyuan": "混元", "jimeng": "即梦",
-                "baidu": "百度文心", "wan27": "wan27ai", "vidu": "Vidu"}
+                "baidu": "百度文心", "wan27": "wan27ai", "vidu": "Vidu", "libtv": "LibTV"}
 # 哪些引擎真的会把参考图传给网页（其余 3 个收到 images 只会静默忽略）。
 # 各渠道参考图上限见 references/engines.md：wan27=9、runow/rhai/jimeng=6、doubao/qianwen/hunyuan=3。
-REF_CAPABLE = ("doubao", "qianwen", "runow", "rhai", "wan27", "jimeng", "hunyuan", "vidu")
+REF_CAPABLE = ("doubao", "qianwen", "runow", "rhai", "wan27", "jimeng", "hunyuan", "vidu", "libtv")
 
 # 额度/风控类失败：允许一次「合规重试」，再不行直接换引擎
 QUOTA_HINTS = ("额度", "积分", "次数", "上限", "会员", "充值", "购买", "余额",
@@ -1190,6 +1248,8 @@ def _run_engine(engine, prompt, n, images):
         return generate_wan27_images(prompt, n, images)
     if engine == "vidu":
         return generate_vidu_images(prompt, n, images)
+    if engine == "libtv":
+        return generate_libtv_images(prompt, n, images)
     raise RuntimeError("未知引擎: %s" % engine)
 
 
@@ -1444,6 +1504,8 @@ class Handler(BaseHTTPRequestHandler):
                      "description": "RunningHub 国际站 Nano Banana2-Low-Cost（免费档，2K 9:16 出 1440×2580，生成前检查每日积分）"},
                     {"id": "vidu-image", "object": "model", "owned_by": "vidu.cn",
                      "description": "Vidu 文生图 / 参考生图（生成前检查免费积分）"},
+                    {"id": "libtv-image", "object": "model", "owned_by": "libtv.com",
+                     "description": "LibTV 画布图生图（参考图直挂，15 积分，2K）"},
                     {"id": "hunyuan-image", "object": "model", "owned_by": "yuanbao-web"},
                     {"id": "jimeng-image", "object": "model", "owned_by": "jimeng-web"},
                     {"id": "baidu-image", "object": "model", "owned_by": "wenxin-web"},
@@ -1457,12 +1519,14 @@ class Handler(BaseHTTPRequestHandler):
                      "description": "Runow 国际站视频（Minimax H3-RH Enhanced，免费，生成前检查每日积分）"},
                     {"id": "vidu-video", "object": "model", "owned_by": "vidu.cn",
                      "description": "Vidu 图生/文生视频（生成前检查免费积分）"},
+                    {"id": "libtv-video", "object": "model", "owned_by": "libtv.com",
+                     "description": "LibTV 画布首帧生成视频（默认 Happy Horse 1.0，按页面显示积分计费）"},
                     {"id": "doubao-web", "object": "model", "owned_by": "doubao-web"},
                 ],
             })
         if self.path == "/v1/engines":
             st = {"order": list(AUTO_ORDER), "wan": wan_ready(), "runow": runow_ready(),
-                  "rhai": rhai_ready(), "vidu": vidu_ready(),
+                  "rhai": rhai_ready(), "vidu": vidu_ready(), "libtv": libtv_ready(),
                   "hunyuan": hunyuan_ready(),
                   "jimeng": jimeng_ready(), "baidu": baidu_ready(), "wan27": wan27_ready()}
             try:
@@ -1500,7 +1564,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(400, {"error": {"message": "prompt 不能为空"}})
 
         model = (body.get("model") or "auto").strip().lower()
-        if "vidu" in model:
+        if "libtv" in model:
+            prefer = "libtv"
+        elif "vidu" in model:
             prefer = "vidu"
         elif "hunyuan" in model or "yuanbao" in model:
             prefer = "hunyuan"
