@@ -123,6 +123,10 @@ curl -X POST http://127.0.0.1:8095/v1/audio/speech \
   -d '{"model":"elevenlabs-tts","input":"要读的文字","voice":"George"}'
 # -> 200 audio/mpeg（原始 mp3 字节）
 
+# 可用音色
+curl http://127.0.0.1:8095/v1/audio/voices
+# -> {"count":21,"data":[{"voice_id":"...","short_name":"Roger",...}]}
+
 curl http://127.0.0.1:8095/health
 curl http://127.0.0.1:8095/v1/models
 ```
@@ -323,6 +327,7 @@ curl -X POST http://127.0.0.1:8095/v1/audio/generations \
 不静默丢弃。单次文本上限 4500 字，超了截断。
 
 ### 本机 skill：`libtv-gen`
+
 `skills/libtv-gen/` 是给 WorkBuddy 用的技能包（本机同时装在
 `C:\Users\Administrator\.workbuddy-ai\skills\libtv-gen\`）。它把「怎么用桥接出图出视频」
 和「改驱动前必须知道的坑」固化下来，下次不用重新试错。
@@ -334,6 +339,20 @@ python skills/libtv-gen/scripts/libtv.py video  --prompt "参考图中角色，�
 ```
 
 细节（选择器、顺序、三条硬约束、各模型价格）在 `skills/libtv-gen/references/chat-sop.md`。
+
+### 本机 skill：`elevenlabs-tts`
+
+`skills/elevenlabs-tts/` 是语音合成技能包（本机同时装在
+`C:\Users\Administrator\.workbuddy-ai\skills\elevenlabs-tts\`）。
+
+```bash
+python skills/elevenlabs-tts/scripts/elevenlabs.py health          # 桥接 + ElevenLabs 登录态
+python skills/elevenlabs-tts/scripts/elevenlabs.py voices          # 21 个 premade 音色
+python skills/elevenlabs-tts/scripts/elevenlabs.py speak --text "小布，开始播报。" --voice George --out ./out
+```
+
+细节（凭据位置、端点、七个坑、Toonflow 音频供应商硬约束、音色表）在
+`skills/elevenlabs-tts/references/sop.md`。
 
 ### 以后新增模型的标准流程（每次都照做）
 

@@ -1577,6 +1577,24 @@ class Handler(BaseHTTPRequestHandler):
                     {"id": "doubao-web", "object": "model", "owned_by": "doubao-web"},
                 ],
             })
+        if self.path == "/v1/audio/voices":
+            try:
+                token = elevenlabs_driver.access_token()
+                voices = elevenlabs_driver.list_voices(token=token)
+            except Exception as e:  # noqa: BLE001
+                log("ElevenLabs 音色列表失败: %s" % e)
+                return self._send(502, {"error": {"message": str(e)}})
+            return self._send(200, {
+                "object": "list",
+                "count": len(voices),
+                "data": [{"voice_id": v["voice_id"],
+                          "name": v["name"],
+                          "short_name": elevenlabs_driver._short(v["name"]),
+                          "language": v["language"],
+                          "gender": v["gender"],
+                          "accent": v["accent"],
+                          "category": v["category"]} for v in voices],
+            })
         if self.path == "/v1/engines":
             st = {"order": list(AUTO_ORDER), "wan": wan_ready(), "runow": runow_ready(),
                   "rhai": rhai_ready(), "vidu": vidu_ready(), "libtv": libtv_ready(),
