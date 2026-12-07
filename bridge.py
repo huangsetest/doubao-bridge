@@ -805,7 +805,8 @@ def generate_vidu_video(prompt, images=None, duration=4, ratio="16:9",
 
 def generate_libtv_video(prompt, images=None, duration=5, ratio="16:9",
                          resolution="720P"):
-    """LibTV 视频：libtv.com 画布首帧生成，默认 Happy Horse 1.0。"""
+    """LibTV 视频：走 libtv.com「对话创作」(/agent)，有参考图即图生视频。
+    顺序固定：先上传图片，再切「图生视频」——反了不生效。不碰画布。"""
     p = _video_prompt(prompt)
     refs = _materialize_refs(images, limit=3) if images else []
     with GEN_LOCK:

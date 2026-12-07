@@ -1,11 +1,23 @@
 # -*- coding: utf-8 -*-
-"""LibTV（www.libtv.com）生图 / 生视频驱动，走夸克 CDP。
+"""LibTV（www.libtv.com）生图 / 生视频驱动，走 Chrome CDP。
 
-关键踩坑（已实测）：
-1. 创作入口在首页：button[data-canvas-entry-key="image-generate"|"video-generate"]，
-   必须发可信鼠标事件，JS .click() 不会开新画布。
+【生视频走「对话创作」(/agent)，不碰画布】——已端到端实测：
+1. 打开 https://www.libtv.com/agent 得到干净对话页（默认是 Agent 模式）。
+2. 点 button[aria-label="创作模式"] -> 「视频生成」。
+3. 点模型 chip 选 H3-Highspeed（35 积分；支持文生 / 首尾帧 / 多模态参考）。
+   模型列表要 scrollIntoView，H3-Highspeed 在视口下方，直接点会落空。
+4. **必须先上传图片，再切「图生视频」**（顺序反了不生效）：
+   - 上传：给 input[type=file]（multiple 且 accept 含 video）打 id，
+     直接 DOM.setFileInputFiles，不点任何按钮、不弹系统面板。
+   - 切模式：点模式 chip -> 「图生视频」，配置会变成「自适应 · 768P · 5s」。
+5. 提示词写进 .ChatRichInput-editor（focus + Input.insertText），
+   点 button[data-pc-send="true"] 发送。
+6. 结果：对 outerHTML 正则抓 .mp4，去掉 query 就是可下载的 mp4。
+
+【生图仍走画布】关键踩坑（已实测）：
+1. 创作入口在首页：button[data-canvas-entry-key="image-generate"]。
 2. 新画布可能弹「画布已在别处打开」，先点「在此编辑」并等它重载。
-3. 节点要先点建议按钮（图生图 / 首帧生成视频）才出现提示词与上传控件。
+3. 节点要先点建议按钮（图生图）才出现提示词与上传控件。
 4. 上传绝不能弹系统文件面板：先把 HTMLInputElement.prototype.click 对 file input
    改成空函数，再点「上传」→「本地上传」，最后 DOM.setFileInputFiles 到
    input[data-canvas-file-input="true"]。只 patch 当前 input 不够，React 会重建。
@@ -21,7 +33,11 @@ import urllib.request
 import quark_cdp as cdp
 
 HOME = "https://www.libtv.com/"
+CHAT_URL = "https://www.libtv.com/agent"
 VIDEO_MODEL = os.environ.get("LIBTV_VIDEO_MODEL", "Happy Horse 1.0")
+# 对话创作的模型：H3-Highspeed 35 积分，支持文生 / 首尾帧 / 多模态参考
+CHAT_MODEL = os.environ.get("LIBTV_CHAT_MODEL", "H3-Highspeed")
+VIDEO_MODES = ("文生视频", "图生视频", "全能参考", "首尾帧")
 
 
 def _targets():
@@ -375,6 +391,252 @@ def _wait_video(tab, sel, timeout, log):
     raise RuntimeError("LibTV 生视频超时（页面未出现 video/mp4，需人工复核）")
 
 
+# ---------------------------------------------------------------- 对话创作
+_COMPOSER_JS = r"""const _sb=document.querySelector('button[data-pc-send="true"]');
+  let _n=_sb&&_sb.parentElement;
+  for(let i=0;i<10&&_n;i++){if(_n.querySelector('.ChatRichInput-editor'))break;_n=_n.parentElement}"""
+
+
+def _composer(tab, tail):
+    """在 composer 容器里跑一段 JS，_n 为容器。"""
+    return tab.eval("(()=>{%s;if(!_n)return '';%s})()" % (_COMPOSER_JS, tail))
+
+
+def _chat_mode(tab):
+    """当前视频模式（文生视频 / 图生视频 / ...）。"""
+    return _composer(tab, r"""
+      const e=[..._n.querySelectorAll('button')]
+        .find(x=>/^(文生视频|图生视频|全能参考|首尾帧)$/.test((x.innerText||'').trim()));
+      return e?(e.innerText||'').trim():''""") or ""
+
+
+def _chat_model(tab):
+    return _composer(tab, r"""
+      const bs=[..._n.querySelectorAll('button')];
+      const i=bs.findIndex(x=>/^(文生视频|图生视频|全能参考|首尾帧)$/.test((x.innerText||'').trim()));
+      for(let j=i-1;j>=0;j--){const t=(bs[j].innerText||'').trim();
+        if(t&&!/^(视频生成|图片生成|Agent)$/.test(t))return t}
+      return ''""") or ""
+
+
+def _chat_cost(tab):
+    return _composer(tab, r"""
+      const bs=[..._n.querySelectorAll('button')];
+      const e=bs.find(x=>/^\d+$/.test((x.innerText||'').trim()));
+      return e?(e.innerText||'').trim():''""") or ""
+
+
+def _chat_chips(tab):
+    try:
+        return json.loads(tab.eval(r"""JSON.stringify([...document.querySelectorAll('*')]
+          .filter(e=>e.children.length===0&&/^图片\d+$/.test((e.innerText||'').trim()))
+          .map(e=>(e.innerText||'').trim()))""") or "[]")
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _center(tab, expr, scroll=False):
+    if scroll:
+        tab.eval("(()=>{const e=%s;if(e)e.scrollIntoView({block:'center'});return 1})()" % expr)
+        time.sleep(0.6)
+    r = tab.eval("""(()=>{const e=%s;if(!e)return 'NO';
+      const b=e.getBoundingClientRect();
+      if(!b.width||b.top<0||b.bottom>innerHeight)return 'NO';
+      return JSON.stringify({x:b.x+b.width/2,y:b.y+b.height/2})})()""" % expr)
+    return json.loads(r) if r and r != "NO" else None
+
+
+def _tap(tab, expr, wait=1.5, scroll=False):
+    p = _center(tab, expr, scroll)
+    if not p:
+        return False
+    return _click_xy(tab, p, wait)
+
+
+def _chat_tab(fresh=True):
+    """打开/复用 /agent 对话页；fresh=True 重新载入，得到干净会话。"""
+    tab = None
+    for x in _targets():
+        if x.get("type") == "page" and "/agent" in (x.get("url") or ""):
+            tab = cdp.Tab(x["webSocketDebuggerUrl"], timeout=60)
+            break
+    if tab is None:
+        t = cdp.new_tab(CHAT_URL)
+        time.sleep(5)
+        tab = cdp.Tab(t["webSocketDebuggerUrl"], timeout=60)
+    tab.send("Page.bringToFront")
+    tab.send("Emulation.setFocusEmulationEnabled", enabled=True)
+    _guard(tab)
+    if fresh:
+        tab.goto(CHAT_URL)
+    for _ in range(40):
+        if tab.eval("!!document.querySelector('.ChatRichInput-editor')"):
+            time.sleep(1.5)
+            return tab
+        time.sleep(1)
+    raise RuntimeError("LibTV 对话页没加载出输入框（检查登录态）")
+
+
+def _chat_enter_video(tab, log):
+    """创作模式 -> 视频生成。"""
+    cur = tab.eval("""(()=>{const b=document.querySelector('button[aria-label="创作模式"]');
+      return b?(b.innerText||'').trim():''})()""") or ""
+    if cur == "视频生成":
+        return
+    if not _tap(tab, """document.querySelector('button[aria-label="创作模式"]')""", 1.5):
+        raise RuntimeError("LibTV 对话页找不到「创作模式」按钮")
+    if not _tap(tab, """[...document.querySelectorAll('[role=menuitem]')]
+        .find(e=>(e.innerText||'').trim()==='视频生成')""", 3):
+        raise RuntimeError("LibTV 创作模式里没有「视频生成」")
+    log("  libtv：创作模式 -> 视频生成")
+
+
+def _chat_pick_model(tab, model, log):
+    cur = _chat_model(tab)
+    if not model or cur == model:
+        return
+    chip = _composer(tab, r"""
+      const bs=[..._n.querySelectorAll('button')];
+      const i=bs.findIndex(x=>/^(文生视频|图生视频|全能参考|首尾帧)$/.test((x.innerText||'').trim()));
+      return i>0?String(i-1):''""")
+    if not chip:
+        raise RuntimeError("LibTV 对话页找不到模型 chip")
+    idx = int(chip)
+    if not _tap(tab, """(()=>{%s;const bs=[..._n.querySelectorAll('button')];return bs[%d]})()"""
+                % (_COMPOSER_JS, idx), 2):
+        raise RuntimeError("LibTV 模型 chip 点不开")
+    item = """[...document.querySelectorAll('*')]
+      .filter(e=>e.children.length===0&&(e.innerText||'').trim()===%s)
+      .filter(e=>e.getBoundingClientRect().width>0).pop()""" % json.dumps(model)
+    if not _tap(tab, item, 3, scroll=True):
+        raise RuntimeError("LibTV 模型列表里没有「%s」" % model)
+    log("  libtv：模型 %s -> %s" % (cur or "默认", _chat_model(tab) or model))
+
+
+def _chat_upload(tab, refs, log):
+    """对话页直塞图片：不点按钮、不弹系统面板。返回成功挂载张数。"""
+    if not refs:
+        return 0
+    _guard(tab)
+    n = 0
+    for path in refs[:3]:
+        ok = tab.eval("""(()=>{const i=[...document.querySelectorAll('input[type=file]')]
+          .find(x=>x.multiple&&(x.accept||'').includes('video'));
+          if(!i)return 0;i.id='libtv-chat-upload';return 1})()""")
+        if not ok:
+            raise RuntimeError("LibTV 对话页上传 input 未找到")
+        doc = tab.send("DOM.getDocument", depth=1)
+        node = tab.send("DOM.querySelector", nodeId=doc["root"]["nodeId"],
+                        selector="#libtv-chat-upload")
+        if not node.get("nodeId"):
+            raise RuntimeError("LibTV 对话页上传 input 节点取不到")
+        tab.send("DOM.setFileInputFiles", files=[path], nodeId=node["nodeId"])
+        for _ in range(20):
+            time.sleep(0.6)
+            c = len(_chat_chips(tab))
+            if c > n:
+                n = c
+                break
+        else:
+            log("  libtv：第 %d 张图没挂上" % (n + 1))
+    if not n:
+        raise RuntimeError("LibTV 对话页参考图挂载失败")
+    log("  libtv：参考图 %d 张已挂载（对话页，未弹文件面板）" % n)
+    return n
+
+
+def _chat_set_mode(tab, want, log):
+    """切视频生成模式（必须在上传图片之后调 图生视频）。"""
+    cur = _chat_mode(tab)
+    if not cur:
+        raise RuntimeError("LibTV 对话页没有视频模式 chip（创作模式没切到视频生成？）")
+    if cur == want:
+        log("  libtv：模式已是 %s" % want)
+        return True
+    chip = _composer(tab, r"""
+      const bs=[..._n.querySelectorAll('button')];
+      const i=bs.findIndex(x=>/^(文生视频|图生视频|全能参考|首尾帧)$/.test((x.innerText||'').trim()));
+      return i>=0?String(i):''""")
+    if not chip:
+        raise RuntimeError("LibTV 找不到模式 chip")
+    if not _tap(tab, """(()=>{%s;const bs=[..._n.querySelectorAll('button')];return bs[%s]})()"""
+                % (_COMPOSER_JS, chip), 1.5):
+        raise RuntimeError("LibTV 模式 chip 点不开")
+    item = """[...document.querySelectorAll('*')]
+      .filter(e=>e.children.length===0&&(e.innerText||'').trim()===%s)
+      .filter(e=>e.getBoundingClientRect().width>0).pop()""" % json.dumps(want)
+    if not _tap(tab, item, 2.5, scroll=True):
+        raise RuntimeError("LibTV 视频模式里没有「%s」" % want)
+    got = _chat_mode(tab)
+    log("  libtv：视频模式 %s -> %s" % (cur, got or "?"))
+    if got != want:
+        raise RuntimeError("LibTV 视频模式切换失败（仍是 %s）" % (got or "未知"))
+    return True
+
+
+def _chat_send(tab, prompt, log):
+    ok = tab.eval("""(()=>{const e=document.querySelector('.ChatRichInput-editor');
+      if(!e)return 0;e.focus();return 1})()""")
+    if not ok:
+        raise RuntimeError("LibTV 对话页提示词框没找到")
+    for typ in ("keyDown", "keyUp"):
+        tab.send("Input.dispatchKeyEvent", type=typ, key="a", code="KeyA",
+                 windowsVirtualKeyCode=65, nativeVirtualKeyCode=65, modifiers=2)
+    tab.send("Input.insertText", text=prompt[:1200])
+    time.sleep(0.9)
+    typed = tab.eval("document.querySelector('.ChatRichInput-editor')?.innerText") or ""
+    if len(typed.strip()) < 2:
+        raise RuntimeError("LibTV 对话页提示词没写进去")
+    cost = _chat_cost(tab)
+    sent = tab.eval("""(()=>{const b=document.querySelector('button[data-pc-send="true"]');
+      if(!b||b.disabled)return 0;b.click();return 1})()""")
+    if not sent:
+        raise RuntimeError("LibTV 对话页发送按钮不可用")
+    log("  libtv：已发送（对话创作，%s / %s），预计 %s 积分"
+        % (_chat_model(tab) or CHAT_MODEL, _chat_mode(tab) or "?", cost or "?"))
+    return cost
+
+
+def _chat_wait_video(tab, before, timeout, log):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        try:
+            urls = json.loads(tab.eval(r"""JSON.stringify((document.documentElement.outerHTML
+              .match(/https?:[^"'\s]+\.mp4[^"'\s]*/g)||[]))""") or "[]")
+        except Exception:  # noqa: BLE001
+            urls = []
+        new = [u for u in urls if u not in before]
+        if new:
+            log("  libtv：出片（%.0fs）" % (time.time() - t0))
+            return [new[-1].split("?")[0]]
+        txt = tab.eval("document.body.innerText") or ""
+        if "积分不足" in txt or "生成失败" in txt or "违规" in txt:
+            raise RuntimeError("LibTV 生视频失败：%s" % txt[-200:].replace("\n", " "))
+        time.sleep(5)
+    raise RuntimeError("LibTV 对话页生视频超时（%ds）" % timeout)
+
+
+def generate_video_chat(prompt, refs=None, duration=5, ratio="16:9",
+                        resolution="720P", timeout=1200, log=print):
+    """LibTV 对话创作生视频。有参考图 -> 图生视频（先传图再切模式）。"""
+    tab = _chat_tab(fresh=True)
+    _chat_enter_video(tab, log)
+    _chat_pick_model(tab, CHAT_MODEL, log)
+    before = set()
+    try:
+        before = set(json.loads(tab.eval(r"""JSON.stringify((document.documentElement.outerHTML
+          .match(/https?:[^"'\s]+\.mp4[^"'\s]*/g)||[]))""") or "[]"))
+    except Exception:  # noqa: BLE001
+        pass
+    n = _chat_upload(tab, refs or [], log)
+    if n:
+        _chat_set_mode(tab, "图生视频", log)
+    else:
+        _chat_set_mode(tab, "文生视频", log)
+    _chat_send(tab, prompt, log)
+    return _chat_wait_video(tab, before, timeout, log)
+
+
 def download(url):
     req = urllib.request.Request(url, headers={
         "User-Agent": "Mozilla/5.0", "Referer": "https://www.libtv.com/"})
@@ -393,13 +655,17 @@ def generate_image(prompt, refs=None, ratio="16:9", resolution="2K",
 
 def generate_video(prompt, refs=None, duration=5, ratio="16:9",
                    resolution="720P", timeout=1200, log=print):
-    tab = _new_canvas("video", log)
-    sel = _open_node(tab, "video", log)
-    _select_model(tab, sel, VIDEO_MODEL, log)
-    _upload(tab, sel, refs or [], log)
-    _fill(tab, sel, prompt, log)
-    _submit(tab, sel, log)
-    return _wait_video(tab, sel, timeout, log)
+    """默认走「对话创作」（不碰画布）；LIBTV_VIDEO_PATH=canvas 可切回画布。"""
+    if os.environ.get("LIBTV_VIDEO_PATH", "chat").lower() == "canvas":
+        tab = _new_canvas("video", log)
+        sel = _open_node(tab, "video", log)
+        _select_model(tab, sel, VIDEO_MODEL, log)
+        _upload(tab, sel, refs or [], log)
+        _fill(tab, sel, prompt, log)
+        _submit(tab, sel, log)
+        return _wait_video(tab, sel, timeout, log)
+    return generate_video_chat(prompt, refs=refs, duration=duration, ratio=ratio,
+                               resolution=resolution, timeout=timeout, log=log)
 
 
 def ready():

@@ -58,17 +58,18 @@ export default {
   label: "LibTV 视频（浏览器直连）",
   icon: "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTYiIGZpbGw9IiMxMTI3NjAiLz48cGF0aCBkPSJNMjUgMjBsMTggMTItMTggMTJ6IiBmaWxsPSIjZmZmIi8+PC9zdmc+",
   version,
-  readme: `用本机已登录的 LibTV 网页出视频（libtv.com → AI 创作 → 视频生成 → 首帧生成视频）。
- 需要桥接服务运行（127.0.0.1:8095），并保持夸克里 libtv.com 登录。
- 必须挂 1~3 张首帧参考图；默认模型 Happy Horse 1.0（约 80 积分），可用环境变量 LIBTV_VIDEO_MODEL 更换。
- 参考图直接挂到画布节点，不弹系统文件面板。视频取片链路仍在复核，首次使用请盯 bridge.log。`,
+  readme: `用本机已登录的 LibTV 网页出视频（libtv.com → 对话创作 /agent，不碰画布）。
+ 需要桥接服务运行（127.0.0.1:8095），并保持 Chrome 里 libtv.com 登录。
+ 默认模型 H3-Highspeed（35 积分，支持文生 / 首尾帧 / 多模态参考），可用环境变量 LIBTV_CHAT_MODEL 更换。
+ 挂 1~3 张参考图时驱动会先传图、再把模式切到「图生视频」，图片直塞隐藏 input，不弹系统文件面板。
+ 已实测：角色设定图 + 提示词，54 秒出片，首帧与设定图一致。`,
   rules,
   models: [
     {
       id: "libtv-video",
-      label: "LibTV 视频（首帧生成）",
+      label: "LibTV 视频（对话创作）",
       type: "video",
-      mode: ["singleImage", "multiImage"],
+      mode: ["text", "singleImage", "multiImage"],
       imageRatios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
       durationResolutionMap: [{ duration: [5], resolution: ["720P"] }],
     },

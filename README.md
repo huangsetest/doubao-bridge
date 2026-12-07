@@ -182,7 +182,7 @@ taskkill /PID <pid> /F
 | `rhai-video` | runninghub.ai | 国际站 Minimax H3-RH Enhanced，生成前检查每日积分 |
 | `vidu-video` | vidu.cn | 图生视频用 Q4 预览版；文生视频自动切便宜的 Q2；生成前检查免费积分 |
 | `kling-video` | klingai.com | 可灵网页版，已注册但端到端尚未完全验证 |
-| `libtv-video` | libtv.com | 画布「首帧生成视频」，默认 Happy Horse 1.0；已提交成功，结果提取尚未端到端验证 |
+| `libtv-video` | libtv.com | 走**对话创作**（`/agent`），有参考图即图生视频；不碰画布。已实测 |
 
 生图侧新增：`vidu-image`、`rhai-image`、`libtv-image` 已接入；显式指定 model 时不再静默降级到其他引擎。
 `libtv-image` 已实测：参考图直挂、15 积分、约 40 秒出 2K 图。
@@ -198,7 +198,31 @@ taskkill /PID <pid> /F
 `预览图片xxx.png` / `删除文件` 才算成功。旧版误选第 1 个，日志写「图片已挂载」
 但实际视频是纯文生；现已修复并实测首帧与参考图一致。
 
-### LibTV 上传参考图：绝对不能弹系统文件面板
+### LibTV 生视频：走「对话创作」，顺序不能错
+
+LibTV 的视频走 `/agent` 对话页，**完全不碰画布**（画布那套 `_open_node/_upload` 只留给生图）。
+
+固定顺序（**反了不生效**，实测过）：
+
+1. 打开 `https://www.libtv.com/agent`（默认是 Agent 模式）。
+2. 点 `button[aria-label="创作模式"]` → 「视频生成」。
+3. 模型 chip 选 `H3-Highspeed`（35 积分，支持文生/首尾帧/多模态参考，是最便宜且支持图生视频的）。
+   模型列表里 H3-Highspeed 在视口下方，**必须先 `scrollIntoView` 再点**，否则坐标落在空白处。
+4. **先传图**：给 `input[type=file]`（`multiple` 且 `accept` 含 `video`）打 id，
+   直接 `DOM.setFileInputFiles`；不点任何按钮，也不弹系统面板。
+5. **再切模式**：点模式 chip →「图生视频」，配置会变成 `自适应 · 768P · 5s`。
+6. 提示词写 `.ChatRichInput-editor`（focus + `Input.insertText`），点 `button[data-pc-send="true"]`。
+7. 结果：`outerHTML` 里正则抓 `.mp4`，去掉 query 就是可下载文件（实测 200 `video/mp4`）。
+
+各模型单价（文生视频，实测读数）：`H3-Highspeed 35` < `2.0 Mini 40` < `MAGI-2 60`
+< `Wan 3.0 Prime 90` < `SD2.5(样片) 100` < `2.5 Flash 140`。
+H3-Highspeed 改时长（2~30s）价格不变，仍是 35。
+
+已实测：上传角色设定图 + 「参考图中男性角色，站在古着店门口，缓缓转身看向镜头」，
+54s 出片，首帧就是设定图里的深发男性 + 棕色皮衣 + 古着店门口
+（对比之前文生视频出的是白裙女子海边，证明参考图真的生效）。
+
+### LibTV 画布上传参考图（生图）：绝对不能弹系统文件面板
 
 `libtv_driver.py` 里两条硬规则（踩过坑）：
 
@@ -216,7 +240,7 @@ taskkill /PID <pid> /F
 ### 以后新增模型的标准流程（每次都照做）
 
 1. 用 CDP 探测站点：登录态、创作入口、节点/建议按钮、真实 file input、结果 URL。
-2. 写独立 `xxx_driver.py`，只做「开画布 → 挂参考图 → 填提示词 → 提交 → 取结果」。
+2. 写独立 `xxx_driver.py`，只做「进创作入口（画布或对话页）→ 挂参考图 → 填提示词 → 提交 → 取结果」。
 3. 在 `bridge.py` 注册：import、`VIDEO_LABEL/VIDEO_ORDER/VIDEO_FUNCS` 或
    `ENGINES/ENGINE_LABEL/REF_CAPABLE/ENGINE_LABEL/路由分支`、`/v1/models`、`/v1/engines`。
 4. 写 Toonflow provider：文件名和 `id` 必须 camelCase（如 `libtvVideo.ts`），
