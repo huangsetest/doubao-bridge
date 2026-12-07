@@ -691,17 +691,28 @@ def generate_jimeng_video(prompt, images=None, duration=5, ratio="9:16",
     return _video_urls(outs, "jimeng")
 
 
+# Toonflow model id -> 千问网页模型精确名（驱动按精确名选，'Wan 3.0' ≠ 'Wan 3.0 Prime'）
+QWEN_MODEL_MAP = {
+    "qianwen-wan3": "Wan 3.0",
+    "qianwen-wan3-prime": "Wan 3.0 Prime",
+    "qianwen-happyhorse": "HappyHorse 1.1",
+    "qianwen-seedance": "Seedance 2.5",
+    "qianwen-seedance-flash": "Seedance 2.5 Flash",
+}
+
+
 def generate_qianwen_video(prompt, images=None, duration=5, ratio="9:16",
-                           resolution="720P"):
+                           resolution="720P", model=None):
     """千问视频：@图片N 引用语法（见 qianwen_video_driver）。"""
     p = _video_prompt(prompt)
-    refs = _materialize_refs(images, limit=3) if images else []
+    refs = _materialize_refs(images, limit=2) if images else []  # 首尾帧 2 张
     if refs:
         log("  千问视频：参考图 %d 张" % len(refs))
+    want_model = QWEN_MODEL_MAP.get((model or "").strip().lower(), "")
     with GEN_LOCK:
         outs = qianwen_video_driver.generate_video(
             p, refs=refs or None, duration=duration, ratio=ratio,
-            resolution=resolution,
+            resolution=resolution, model=want_model,
             timeout=int(os.environ.get("QWEN_VIDEO_TIMEOUT", "900")),
             log=log)
     return _video_urls(outs, "qianwen")
@@ -861,6 +872,9 @@ VIDEO_FUNCS = {
 def video_engine_of(model):
     """把 model 名映射成视频引擎；认不出返回空串。"""
     m = (model or "").lower()
+    # qianwen-* 前缀优先：'qianwen-seedance' 必须走千问，不能被下面的 seedance→即梦 抢走
+    if m.startswith("qianwen-"):
+        return "qianwen"
     if "xiangongyun" in m or "仙宫云" in m or "xg-h3" in m:
         return "xiangongyunVideo"
     if "libtv" in m:
@@ -877,7 +891,7 @@ def video_engine_of(model):
         return "xiaoyunque"
     if "jimeng" in m or "dreamina" in m or "seedance" in m:
         return "jimeng"
-    if "qianwen" in m or "qwen" in m or "wan" in m:
+    if "qianwen" in m or "qwen" in m or "wan" in m or "happyhorse" in m or "happy_horse" in m:
         return "qianwen"
     if "doubao" in m:
         return "doubao"
@@ -887,7 +901,7 @@ def video_engine_of(model):
 
 
 def generate_video_with_fallback(prompt, engine="", images=None, duration=5,
-                                 ratio="9:16", resolution="720P"):
+                                 ratio="9:16", resolution="720P", model=""):
     """视频生成：指定引擎就只跑它，auto 时按 VIDEO_ORDER 逐个试。
 
     视频很贵也很慢，**不做静默换引擎**：最后一个失败就把真实原因抛出去，
@@ -900,8 +914,10 @@ def generate_video_with_fallback(prompt, engine="", images=None, duration=5,
             continue
         try:
             log("视频引擎 -> %s" % VIDEO_LABEL.get(e, e))
-            urls = VIDEO_FUNCS[e](prompt, images=images, duration=duration,
-                                  ratio=ratio, resolution=resolution)
+            kwargs = dict(images=images, duration=duration, ratio=ratio, resolution=resolution)
+            if e == "qianwen" and model:
+                kwargs["model"] = model  # 只有千问支持显式子模型
+            urls = VIDEO_FUNCS[e](prompt, **kwargs)
             if urls:
                 return urls, e, len(errors) + 1
             errors.append("%s: 没拿到视频" % e)
@@ -1873,7 +1889,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             urls, engine, attempt = generate_video_with_fallback(
                 prompt, engine=engine, images=images, duration=duration,
-                ratio=ratio, resolution=resolution)
+                ratio=ratio, resolution=resolution, model=model)
         except Exception as e:  # noqa: BLE001
             log("视频生成失败: %s" % e)
             return self._send(502, {"error": {"message": str(e)}})

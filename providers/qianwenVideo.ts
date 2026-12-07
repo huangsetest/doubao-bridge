@@ -1,8 +1,9 @@
 /**
- * 千问视频（浏览器直连 · HappyHorse / Wan）
+ * 千问视频（浏览器直连 · Wan 3.0 / HappyHorse 1.1 / Seedance 2.5）
  *
  * 通过本机桥接 http://127.0.0.1:8095 的 /v1/videos/generations，
- * 驱动已登录浏览器在网页上出视频，不消耗 API 额度。
+ * 驱动已登录浏览器在 create.qianwen.com 网页上出视频，不消耗 API 额度。
+ * 支持 1~2 张参考图（首帧/尾帧、多参考），网页上传控件原生 multiple。
  */
 
 const rules = [
@@ -15,10 +16,10 @@ const rules = [
   },
 ] as const;
 
-const version = "1.0.0";
+const version = "1.1.0";
 
 function withRatio(prompt: string, ratio?: string, hasRefs = false) {
-  // 有参考图时千问会自动切成「自适应」比例，再写死比例反而互相打架
+  // 有参考图时千问会自动切成「自适应」（比例跟参考图走），再写死比例反而互相打架
   if (!ratio || hasRefs) return prompt;
   return `${prompt}（画面比例 ${ratio}）`;
 }
@@ -64,17 +65,55 @@ async function toDataUrl(context: { tool: { fetch: typeof fetch } }, input: Medi
 
 export default {
   id: "qianwenVideo",
-  label: "千问视频（浏览器直连）",
+  label: "千问视频（Wan 3.0 / HappyHorse）",
   icon: "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCIgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0Ij48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImciIHgxPSIwIiB5MT0iMCIgeDI9IjEiIHkyPSIxIj48c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiM2MTVDRUQiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiM5QjhDRkYiLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cmVjdCB3aWR0aD0iNjQiIGhlaWdodD0iNjQiIHJ4PSIxNiIgZmlsbD0idXJsKCNnKSIvPjxwYXRoIGQ9Ik0yNSAyMGwxOCAxMi0xOCAxMnoiIGZpbGw9IiNmZmYiIG9wYWNpdHk9Ii45NSIvPjwvc3ZnPg==",
   version,
-  readme: `用本机已登录的千问网页出视频（create.qianwen.com → 视频生成）。\n 需要桥接服务运行（127.0.0.1:8095），并保持浏览器里 create.qianwen.com 登录。\n 支持图生视频：把参考图连到节点，桥接会直接塞进「上传参考内容」的 input，\n 参考图区出现「图片1」即成功；画面比例按节点上的比例设置。\n 模型：默认自动挑「最便宜且积分够」的；想锁定就设环境变量 QWEN_VIDEO_MODEL。\n 实测单价（720P/5s）：HappyHorse 1.1=30、Wan 3.0/Prime=45、\n Seedance 2.5 Flash=85、Seedance 2.5=125。\n ⚠️ 积分不够时桥接会在点生成前就报「积分不够」，不会白扣；\n 若已点生成后弹会员购买窗，会报「额度不足」。`,
+  readme: `用本机已登录的千问网页出视频（create.qianwen.com → 视频生成），不消耗 API 额度。
+ 需要桥接服务（127.0.0.1:8095）运行，并保持夸克浏览器里 create.qianwen.com 登录。
+ 支持 1~2 张图：首帧 + 尾帧（Wan 3.0 首尾过渡）或多参考；驱动一次直塞隐藏 input，
+ 参考图区出现「图片1 图片2」即成功。有参考图时比例走「自适应」，跟参考图原比例。
+ 模型（720P/5s 实测积分）：HappyHorse 1.1=30、Wan 3.0=45、Wan 3.0 Prime=45、
+ Seedance 2.5 Flash=85、Seedance 2.5=125。
+ ⚠️ 积分不够时桥接会在点生成前就报错，不会白扣；若点生成后弹会员购买窗，报「额度不足」。`,
   rules,
   models: [
     {
-      id: "qianwen-video",
-      label: "千问视频（图生 · 网页版）",
+      id: "qianwen-happyhorse",
+      label: "HappyHorse 1.1（细腻生动 · 30 积分）",
       type: "video",
-      mode: ["text", "singleImage"],
+      mode: ["text", "singleImage", "multiImage"],
+      imageRatios: ["9:16", "16:9", "1:1", "3:4", "4:3"],
+      durationResolutionMap: [{ duration: [5, 10], resolution: ["720P", "1080P"] }],
+    },
+    {
+      id: "qianwen-wan3",
+      label: "Wan 3.0（影视级镜头语言 · 45 积分）",
+      type: "video",
+      mode: ["text", "singleImage", "multiImage", "startEndRequired"],
+      imageRatios: ["9:16", "16:9", "1:1", "3:4", "4:3"],
+      durationResolutionMap: [{ duration: [5, 10], resolution: ["720P", "1080P"] }],
+    },
+    {
+      id: "qianwen-wan3-prime",
+      label: "Wan 3.0 Prime（最强质量 · 45 积分）",
+      type: "video",
+      mode: ["text", "singleImage", "multiImage", "startEndRequired"],
+      imageRatios: ["9:16", "16:9", "1:1", "3:4", "4:3"],
+      durationResolutionMap: [{ duration: [5, 10], resolution: ["720P", "1080P"] }],
+    },
+    {
+      id: "qianwen-seedance-flash",
+      label: "Seedance 2.5 Flash（同品质低价 · 85 积分）",
+      type: "video",
+      mode: ["text", "singleImage", "multiImage"],
+      imageRatios: ["9:16", "16:9", "1:1", "3:4", "4:3"],
+      durationResolutionMap: [{ duration: [5, 10], resolution: ["720P", "1080P"] }],
+    },
+    {
+      id: "qianwen-seedance",
+      label: "Seedance 2.5（全能参考 · 125 积分）",
+      type: "video",
+      mode: ["text", "singleImage", "multiImage"],
       imageRatios: ["9:16", "16:9", "1:1", "3:4", "4:3"],
       durationResolutionMap: [{ duration: [5, 10], resolution: ["720P", "1080P"] }],
     },
@@ -86,15 +125,16 @@ export default {
     const frames: string[] = [];
     if (request.firstFrame) frames.push(await toDataUrl(this, request.firstFrame));
     if (request.lastFrame) frames.push(await toDataUrl(this, request.lastFrame));
-    for (const image of (request.images ?? []).slice(0, 3 - frames.length)) {
+    for (const image of (request.images ?? []).slice(0, 2 - frames.length)) {
       frames.push(await toDataUrl(this, image));
     }
+    const model = typeof request.model === "string" ? request.model.trim() : "";
 
     const response = await this.tool.fetch(`${baseUrl}/v1/videos/generations`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        model: "qianwen-video",
+        model: model || "qianwen-happyhorse",
         prompt: withRatio(translateRefs(request.prompt), request.ratio, frames.length > 0),
         images: frames,
         duration: request.duration ?? 5,

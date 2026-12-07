@@ -217,7 +217,8 @@ def _pick_model(tab, want, log):
     if not want:
         return True
     cur = _current_model(tab)
-    if cur and want.lower() in cur.lower():
+    # 精确比较：'Wan 3.0' 不能命中 'Wan 3.0 Prime'（Prime 更贵）
+    if cur and cur.strip().lower() == want.strip().lower():
         log("  千问视频：模型已是 %s" % cur)
         return True
     pos = tab.eval(r"""(()=>{
@@ -241,7 +242,11 @@ def _pick_model(tab, want, log):
         const rc=e.getBoundingClientRect();
         return rc.width>150 && rc.height>30 && rc.height<90;
       });
-      const hit=cands.find(e=>(e.innerText||'').trim().toLowerCase().indexOf(want.toLowerCase())===0);
+      // 精确匹配优先（第一行），否则 'Wan 3.0' 会命中排在前面的 'Wan 3.0 Prime'
+      const first=t=>(t||'').trim().split('\\n')[0].trim().toLowerCase();
+      const w=want.toLowerCase();
+      const hit=cands.find(e=>first(e.innerText)===w)
+             || cands.find(e=>first(e.innerText).indexOf(w)===0);
       if(!hit) return 'null';
       const rc=hit.getBoundingClientRect();
       return JSON.stringify({t:(hit.innerText||'').trim().split('\n')[0],
@@ -255,7 +260,7 @@ def _pick_model(tab, want, log):
     o = json.loads(opt)
     _click_xy(tab, o["x"], o["y"], wait=3.0)
     now = _current_model(tab)
-    ok = want.lower() in (now or "").lower()
+    ok = (now or "").strip().lower() == want.strip().lower()
     log("  千问视频：切换模型 -> %s (%s)" % (now or "?", "OK" if ok else "未生效"))
     return ok
 
@@ -308,13 +313,16 @@ def _menu_item(tab, label):
     return None if pos == "null" else json.loads(pos)
 
 
-def _direct_input_upload(tab, image_path, log):
+def _direct_input_upload(tab, image_paths, log):
     """路径 0（2026-12-06 08:xx 新版页面）：直接给 uploaderArea 里的
     input[type=file] 调 DOM.setFileInputFiles，不点任何菜单。
 
     新版参考图区是个小 `+` 槽位，`<input type=file accept="image/*" multiple>`
     直接挂在 `[class*=uploaderArea]` 下，trigger 点了也不弹菜单（aria-expanded 恒 false）。
     实测 2 秒内变「图片1」，是最短路径。
+
+    2026-12-07：input 原生 multiple=true，一次传多个本地路径即可挂多张
+    （实测 2 张约 10 秒，页面依次显示「图片1 图片2」）。
     """
     try:
         tab.send("DOM.enable")
@@ -340,23 +348,25 @@ def _direct_input_upload(tab, image_path, log):
         log("  千问视频：等不到参考图 input")
         return False
     try:
-        tab.send("DOM.setFileInputFiles", files=[image_path], nodeId=nid)
+        tab.send("DOM.setFileInputFiles", files=list(image_paths), nodeId=nid)
     except Exception as e:  # noqa: BLE001
         log("  千问视频：直塞 input 失败 %s" % e)
         return False
 
-    for _ in range(5):
+    want = len(image_paths)
+    for _ in range(12):  # 多图串行上传，实测 2 张约 10 秒
         time.sleep(2.0)
         st = _ref_area_state(tab)
-        if st and st.get("n", 0) > 0:
-            log("  千问视频：直塞 input 成功（%d 张）" % st["n"])
+        if st and st.get("n", 0) >= want:
+            log("  千问视频：直塞 input 成功（%d/%d 张）" % (st["n"], want))
             return True
     return False
 
 
-def _try_local_upload(tab, image_path, log):
+def _try_local_upload(tab, image_paths, log):
     """本地上传：先走「直塞 input」，不行再走「菜单 → 本地上传」。"""
-    if _direct_input_upload(tab, image_path, log):
+    image_paths = list(image_paths)
+    if _direct_input_upload(tab, image_paths, log):
         return True
     log("  千问视频：直塞 input 无效，改试菜单")
 
@@ -380,17 +390,18 @@ def _try_local_upload(tab, image_path, log):
         log("  千问视频：本地上传未触发文件框")
         return False
     try:
-        tab.send("DOM.setFileInputFiles", files=[image_path],
+        tab.send("DOM.setFileInputFiles", files=image_paths,
                  backendNodeId=ev["backendNodeId"])
     except Exception as e:  # noqa: BLE001
         log("  千问视频：setFileInputFiles 失败 %s" % e)
         return False
 
-    for _ in range(6):
+    want = len(image_paths)
+    for _ in range(12):
         time.sleep(2.0)
         st = _ref_area_state(tab)
-        if st and st.get("n", 0) > 0:
-            log("  千问视频：本地上传成功（%d 张）" % st["n"])
+        if st and st.get("n", 0) >= want:
+            log("  千问视频：本地上传成功（%d/%d 张）" % (st["n"], want))
             return True
     log("  千问视频：本地上传未被页面接收（React 清空了 files）")
     return False
@@ -465,10 +476,11 @@ def _pick_from_asset_library(tab, log, prefer_src=None):
 
 
 def _attach_refs(tab, refs, log):
-    """挂参考图：先试本地上传，失败改用资产库。返回是否成功挂上。"""
+    """挂参考图：一次挂全部（最多 2 张，首尾帧/多参考）。失败改用资产库。"""
     if not refs:
         return True
-    if _try_local_upload(tab, refs[0], log):
+    refs = list(refs)[:2]  # 用户要 2 张；网页支持更多但先按需求限制
+    if _try_local_upload(tab, refs, log):
         return True
     log("  千问视频：改用资产库路径")
     return _pick_from_asset_library(tab, log)
@@ -679,18 +691,18 @@ def _pick_cheapest(tab, log):
 
 
 def generate_video(prompt, refs=None, duration=5, ratio="9:16", resolution="720P",
-                   timeout=GEN_TIMEOUT, log=print):
+                   timeout=GEN_TIMEOUT, log=print, model=None):
     """生成一条视频，返回 [(数据bytes, 后缀)]。
 
     refs 非空时走图生视频：先试「本地上传」，失败则从「资产库」挑图。
-    模型选择：显式设 QWEN_VIDEO_MODEL 就用它；否则按「最便宜且积分够」自动选。
+    模型选择：显式 model 参数 > QWEN_VIDEO_MODEL 环境变量 > 最便宜且积分够。
     """
     refs = [str(p) for p in (refs or []) if p]
     tab, own = _tab(log)
     try:
         if not own:
             log("  千问视频：复用已有视频页")
-        want_model = os.environ.get("QWEN_VIDEO_MODEL", "").strip()
+        want_model = (model or "").strip() or os.environ.get("QWEN_VIDEO_MODEL", "").strip()
         if want_model:
             _pick_model(tab, want_model, log)
         else:
