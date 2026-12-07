@@ -1573,7 +1573,7 @@ class Handler(BaseHTTPRequestHandler):
                     {"id": "libtv-video", "object": "model", "owned_by": "libtv.com",
                      "description": "LibTV 画布首帧生成视频（默认 Happy Horse 1.0，按页面显示积分计费）"},
                     {"id": "elevenlabs-tts", "object": "model", "owned_by": "elevenlabs.io",
-                     "description": "ElevenLabs 语音合成（网页登录态取凭据，22 个内置音色，mp3）"},
+                     "description": "ElevenLabs 语音合成（网页登录态取凭据，29 个内置音色，mp3）"},
                     {"id": "doubao-web", "object": "model", "owned_by": "doubao-web"},
                 ],
             })

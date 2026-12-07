@@ -281,7 +281,7 @@ H3-Highspeed 改时长（2~30s）价格不变，仍是 35。余额不足时 LibT
 ### ElevenLabs 语音合成：网页登录态取凭据，不用手填 API Key
 
 Toonflow 的「媒体模型」里现在有 **音频** 供应商 `elevenlabs.ts`，
-模型 `elevenlabs-tts`，内置 22 个官方音色，输出 mp3。
+模型 `elevenlabs-tts`，内置 29 个官方音色，输出 mp3。
 
 链路是：**浏览器 localStorage → 桥接 → 官方 REST → mp3**。
 
@@ -320,7 +320,7 @@ curl -X POST http://127.0.0.1:8095/v1/audio/generations \
 | `/v1/audio/generations` | HTTP 200，返回 URL，下载 47 272 字节 |
 | ffprobe 校验 | mp3 / 44 100 Hz / 单声道 / 5.2 s / 129 953 bps |
 | Toonflow `api/providers/debug/run` | 走完整供应商链路，assets 返回 `mediaType:"audio"` |
-| 音色 | `GET /v1/voices` 返回 21 个 premade；另加 Rachel（`21m00Tcm4TlvDq8ikWAM`）共 22 个 |
+| 音色 | `GET /v1/voices` 返回 21 个 premade；另有 8 个标准音色（Rachel / Domi / Josh / Arnold / Sam / Elli / Charlotte / Clyde）不在列表里但 id 可用，共 29 个 |
 
 **已知边界**：ElevenLabs 经典 TTS **没有语速 / 音量 / 音调参数**。
 桥接和 provider 都会显式拒绝非默认值（`speed≠1` / `volume≠0` / `pitch≠0` → 400 / 抛错），

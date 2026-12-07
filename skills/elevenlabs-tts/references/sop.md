@@ -79,34 +79,45 @@ mp3 字节 → 落盘 images/elevenlabs_*.mp3 → /files/<name>.mp3
    `text` 与 `prompt` 至少给一个；返回
    `{mediaType:"audio", type:"binary", data:Uint8Array, mimeType}`。
 
-## 六、音色表（22 个）
+## 六、音色表（29 个）
 
-| 音色 | voice_id |
-|---|---|
-| George（温暖叙事） | `JBFqnCBsd6RMkjVDRZzb` |
-| Rachel（亲和客服） | `21m00Tcm4TlvDq8ikWAM` |
-| Roger（随性放松） | `CwhRBWXzGAHq8TQ4Fs17` |
-| Sarah（成熟稳重） | `EXAVITQu4vr4xnSDxMaL` |
-| Laura（活泼搞怪） | `FGY2WhTYpPnrIDTdsKH5` |
-| Charlie（自信有力） | `IKne3meq5aSn9XLyUdCD` |
-| Callum（低沉年轻） | `N2lVS1w4EtoT3dr4eOWO` |
-| River（平稳中性） | `SAz9YHcvj6GT2YYXdXww` |
-| Harry（热血战士） | `SOYHLrjzK2X1ezoPC6cr` |
-| Liam（社媒达人） | `TX3LPaxmHKxFdv7VOQHJ` |
-| Alice（清晰教师） | `Xb7hH8MSUJpSbSDYk0k2` |
-| Matilda（专业知性） | `XrExE9yKIg1WjnnlVkGX` |
-| Will（阳光乐观） | `bIHbv24MWmeRgasZH58o` |
-| Jessica（俏皮温暖） | `cgSgspJ2msm6clMCkdW9` |
-| Eric（沉稳可信） | `cjVigY5qzO86Huf0OWal` |
-| Bella（专业明亮） | `hpp4J3VqNfWAUOO0d1Us` |
-| Chris（亲和接地气） | `iP95p4xoKVk53GoZ742B` |
-| Brian（低沉共鸣） | `nPczCjzI2devNBz1zQrb` |
-| Daniel（稳播音） | `onwK4e9ZLuTAKqWW03F9` |
-| Lily（丝绒女声） | `pFZP5JQG7iQjIQuC4Bku` |
-| Adam（浑厚有力） | `pNInz6obpgDQGcFmaJgB` |
-| Bill（睿智成熟） | `pqHfZKP75CvOlQylNhV4` |
+`GET /v1/voices` 只返回 21 个 premade。下面标 ★ 的 8 个是 ElevenLabs 标准音色，
+**不在本账号的 premade 列表里**，但 id 照样能合成——驱动里用 `VOICE_ALIASES` 单独兜住，
+按名字传也能解析（不传 id 时会被误判成「找不到音色」）。
 
-（`GET /v1/voices` 返回 21 个 premade，Rachel 是额外加的，共 22 个。）
+| 音色 | voice_id | |
+|---|---|---|
+| George（温暖叙事） | `JBFqnCBsd6RMkjVDRZzb` | |
+| Rachel（亲和客服） | `21m00Tcm4TlvDq8ikWAM` | ★ |
+| Roger（随性放松） | `CwhRBWXzGAHq8TQ4Fs17` | |
+| Sarah（成熟稳重） | `EXAVITQu4vr4xnSDxMaL` | |
+| Laura（活泼搞怪） | `FGY2WhTYpPnrIDTdsKH5` | |
+| Charlie（自信有力） | `IKne3meq5aSn9XLyUdCD` | |
+| Callum（低沉年轻） | `N2lVS1w4EtoT3dr4eOWO` | |
+| River（平稳中性） | `SAz9YHcvj6GT2YYXdXww` | |
+| Harry（热血战士） | `SOYHLrjzK2X1ezoPC6cr` | |
+| Liam（社媒达人） | `TX3LPaxmHKxFdv7VOQHJ` | |
+| Alice（清晰教师） | `Xb7hH8MSUJpSbSDYk0k2` | |
+| Matilda（专业知性） | `XrExE9yKIg1WjnnlVkGX` | |
+| Will（阳光乐观） | `bIHbv24MWmeRgasZH58o` | |
+| Jessica（俏皮温暖） | `cgSgspJ2msm6clMCkdW9` | |
+| Eric（沉稳可信） | `cjVigY5qzO86Huf0OWal` | |
+| Bella（专业明亮） | `hpp4J3VqNfWAUOO0d1Us` | |
+| Chris（亲和接地气） | `iP95p4xoKVk53GoZ742B` | |
+| Brian（低沉共鸣） | `nPczCjzI2devNBz1zQrb` | |
+| Daniel（稳播音） | `onwK4e9ZLuTAKqWW03F9` | |
+| Lily（丝绒女声） | `pFZP5JQG7iQjIQuC4Bku` | |
+| Adam（浑厚有力） | `pNInz6obpgDQGcFmaJgB` | |
+| Bill（睿智成熟） | `pqHfZKP75CvOlQylNhV4` | |
+| Domi（沉稳播报） | `AZnzlk1XvdvUeBnXmlld` | ★ |
+| Josh（年轻活力） | `TxGEqnHWrfWFTfGW9XjX` | ★ |
+| Arnold（浑厚权威） | `VR6AewLTigWG4xSOukaG` | ★ |
+| Sam（温和叙事） | `yoZ06aMxZJJ28mfd3POQ` | ★ |
+| Elli（灵动女声） | `MF3mGyEYCl7XYWbV9V6O` | ★ |
+| Charlotte（优雅女声） | `XB0fDUnXU5powFXDhCwa` | ★ |
+| Clyde（低沉磁性） | `2EiwWnXFnvU5JabPnv8n` | ★ |
+
+（`Peter` 这个标准音色 id 已被 ElevenLabs 下线，实测 404，别用。）
 
 ## 七、实测记录（2026-12-07）
 

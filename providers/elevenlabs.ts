@@ -21,7 +21,7 @@ export default {
   version,
   readme: `用本机已登录的 ElevenLabs 网页出语音（elevenlabs.io → Speech Synthesis）。
 需要桥接服务运行（127.0.0.1:8095），并保持浏览器里 elevenlabs.io 处于登录状态（凭据直接从网页 localStorage 取，不用手填 API Key）。
-内置 22 个官方音色，输出 mp3（44.1kHz / 128kbps），单次文本上限 4500 字。
+内置 29 个官方音色，输出 mp3（44.1kHz / 128kbps），单次文本上限 4500 字。
 ElevenLabs 经典 TTS 没有语速/音量/音调参数，这三项请保持默认值。`,
   rules,
   models: [
@@ -52,6 +52,13 @@ ElevenLabs 经典 TTS 没有语速/音量/音调参数，这三项请保持默�
         { title: "Lily（丝绒女声）", voice: "pFZP5JQG7iQjIQuC4Bku" },
         { title: "Adam（浑厚有力）", voice: "pNInz6obpgDQGcFmaJgB" },
         { title: "Bill（睿智成熟）", voice: "pqHfZKP75CvOlQylNhV4" },
+        { title: "Domi（沉稳播报）", voice: "AZnzlk1XvdvUeBnXmlld" },
+        { title: "Josh（年轻活力）", voice: "TxGEqnHWrfWFTfGW9XjX" },
+        { title: "Arnold（浑厚权威）", voice: "VR6AewLTigWG4xSOukaG" },
+        { title: "Sam（温和叙事）", voice: "yoZ06aMxZJJ28mfd3POQ" },
+        { title: "Elli（灵动女声）", voice: "MF3mGyEYCl7XYWbV9V6O" },
+        { title: "Charlotte（优雅女声）", voice: "XB0fDUnXU5powFXDhCwa" },
+        { title: "Clyde（低沉磁性）", voice: "2EiwWnXFnvU5JabPnv8n" },
       ],
     },
   ] satisfies ProviderModel[],

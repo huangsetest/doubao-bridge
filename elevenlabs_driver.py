@@ -39,6 +39,19 @@ DEFAULT_SIMILARITY = 0.75
 # 经典接口单次文本上限（免费档 5000 字符，留余量）
 MAX_CHARS = int(os.environ.get("ELEVENLABS_MAX_CHARS", "4500"))
 
+# ElevenLabs 的标准音色里，有几个 **不在本账号的 /v1/voices 列表里**（premade 只给 21 个），
+# 但 id 照样能合成。单独列出来，名字解析时先查这张表。
+VOICE_ALIASES = {
+    "Rachel": "21m00Tcm4TlvDq8ikWAM",
+    "Domi": "AZnzlk1XvdvUeBnXmlld",
+    "Josh": "TxGEqnHWrfWFTfGW9XjX",
+    "Arnold": "VR6AewLTigWG4xSOukaG",
+    "Sam": "yoZ06aMxZJJ28mfd3POQ",
+    "Elli": "MF3mGyEYCl7XYWbV9V6O",
+    "Charlotte": "XB0fDUnXU5powFXDhCwa",
+    "Clyde": "2EiwWnXFnvU5JabPnv8n",
+}
+
 _UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
        "(KHTML, like Gecko) Chrome/144.0.0.0 Safari/537.36")
 
@@ -198,8 +211,11 @@ def resolve_voice(voice, token=None, log=None):
         return default_settings()["voice_id"]
     if _looks_like_id(voice):
         return voice
-    voices = list_voices(token)
     low = voice.lower()
+    for name, vid in VOICE_ALIASES.items():
+        if low == name.lower():
+            return vid
+    voices = list_voices(token)
     for v in voices:
         if low in ((v["name"] or "").lower(), _short(v["name"]).lower()):
             return v["voice_id"]
@@ -210,7 +226,8 @@ def resolve_voice(voice, token=None, log=None):
     if len(hit) == 1:
         return hit[0]["voice_id"]
     raise RuntimeError("找不到音色「%s」，可用音色：%s"
-                       % (voice, "、".join(_short(v["name"]) for v in voices)))
+                       % (voice, "、".join(list(VOICE_ALIASES) +
+                                          [_short(v["name"]) for v in voices])))
 
 
 def generate_speech(text, voice=None, model=None, stability=None, similarity=None,

@@ -11,7 +11,7 @@ ElevenLabs 的 TTS 走本机桥接 **`http://127.0.0.1:8095`**，
 **不用申请 API Key、不用手填 token**。
 
 Toonflow 里已装好音频供应商 `elevenlabs.ts`（模型 `elevenlabs-tts`，
-22 个内置音色），在「设置 → 媒体模型」里可以直接选音色生成。
+29 个内置音色），在「设置 → 媒体模型」里可以直接选音色生成。
 
 ## 开工前：先确认桥接活着 + 页面还登录着
 
@@ -48,7 +48,8 @@ python scripts/elevenlabs.py voices
 
 输出 21 个 premade 音色（Roger / Sarah / Laura / Charlie / George / Callum / River /
 Harry / Liam / Alice / Matilda / Will / Jessica / Eric / Bella / Chris / Brian /
-Daniel / Lily / Adam / Bill）。Toonflow 供应商里另有 Rachel，共 22 个。
+Daniel / Lily / Adam / Bill）。另有 8 个标准音色不在 premade 列表里、但 id 可用：
+Rachel / Domi / Josh / Arnold / Sam / Elli / Charlotte / Clyde。共 29 个。
 
 ## 直接打 HTTP（给别的程序用）
 
