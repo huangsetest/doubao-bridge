@@ -152,7 +152,16 @@ class Tab:
         r = self.send("Runtime.evaluate", expression=expr, returnByValue=True,
                       awaitPromise=await_promise, userGesture=True)
         if r.get("exceptionDetails"):
-            raise RuntimeError(str(r["exceptionDetails"])[:300])
+            det = r["exceptionDetails"] or {}
+            exc = det.get("exception") or {}
+            # 页面里抛的异常，真正有用的是 exception.description
+            # （"TypeError: Cannot read properties of null" 这种），
+            # 以前整段 str(details)[:300] 只截到 stackTrace，看不到错误本身。
+            desc = (exc.get("description") or exc.get("value")
+                    or det.get("text") or "未知错误")
+            raise RuntimeError("JS 异常 %s（第 %s 行第 %s 列）"
+                               % (str(desc).splitlines()[0][:300],
+                                  det.get("lineNumber"), det.get("columnNumber")))
         return r.get("result", {}).get("value")
 
     # ---------------------------------------------------------------- 便捷

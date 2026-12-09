@@ -110,26 +110,29 @@ def gen_slot(site):
         with GEN_LOCK:
             yield
         return
-    t0 = time.time()
-    _GEN_SEM.acquire()
-    waited_total = time.time() - t0
+    # 顺序很关键：先站点锁、后全局名额。
+    # 反过来的话，同站点排队的那几个任务会先占住并发名额再干等站点锁，
+    # 名额被"空转占着"，别的站点想并行也进不来（视频一跑就是几百秒，尤其致命）。
+    lk = _site_lock(site)
+    t_site = time.time()
+    lk.acquire()
+    site_wait = time.time() - t_site
     try:
-        lk = _site_lock(site)
-        t1 = time.time()
-        lk.acquire()
-        waited_total = time.time() - t0
-        if time.time() - t1 > 2:
+        t_sem = time.time()
+        _GEN_SEM.acquire()
+        sem_wait = time.time() - t_sem
+        if site_wait > 2:
             _log_quiet("  [%s] 同站点排队 %.0fs（该站点同一时刻只跑一个任务）"
-                       % (site, time.time() - t1))
-        elif waited_total > 2:
+                       % (site, site_wait))
+        if sem_wait > 2:
             _log_quiet("  [%s] 总并发已满（%d），等待 %.0fs"
-                       % (site, MAX_CONCURRENT, waited_total))
+                       % (site, MAX_CONCURRENT, sem_wait))
         try:
             yield
         finally:
-            lk.release()
+            _GEN_SEM.release()
     finally:
-        _GEN_SEM.release()
+        lk.release()
 
 # bsk daemon 状态缓存：(时间戳, 是否就绪, 是否正在探测)
 _DAEMON_CACHE = (0.0, False, False)
