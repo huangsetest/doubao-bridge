@@ -1144,14 +1144,19 @@ def generate_baidu_images(prompt, n=1, images=None):
 
     ⚠️ 2026-12-03 百度改版：首页只有 textarea，必须先点「图片生成」才会挂载
     #ci-editor；出图比例默认 16:9，不设就是横图，所以这里默认 9:16。
+
+    参考图（2026-12-09 打通）：`图片生成` 模式没有上传入口，只能在**对话模式**
+    点「+ → 上传文件或图片」挂图，再提交。代价是对话模式出图固定 1:1（600×600），
+    要严比例的分镜请用豆包/即梦/元宝。
     """
     prompt = clean_prompt(prompt, limit=1200)
-    if images:
-        log("  百度：暂不支持参考图，本次忽略 %d 张" % len(images))
     m = RATIO_RE.search(prompt)
     ratio = (m.group(1).strip() if m else os.environ.get("BAIDU_RATIO", "9:16"))
     if ratio not in ("1:1", "16:9", "9:16", "4:3", "3:4"):
         ratio = "9:16"
+    refs = _materialize_refs(images, limit=3) if images else []
+    if images and not refs:
+        log("  百度：参考图准备失败，按无参考图处理")
     urls = []
     with gen_slot('baidu'):
         left = max(1, min(int(n or 1), 4))
@@ -1159,8 +1164,9 @@ def generate_baidu_images(prompt, n=1, images=None):
             batch = baidu_driver.generate(
                 prompt,
                 ratio=ratio,
-                timeout=int(os.environ.get("BAIDU_GEN_TIMEOUT", "420")),
-                log=log)
+                timeout=int(os.environ.get("BAIDU_GEN_TIMEOUT", "300")),
+                log=log,
+                refs=refs or None)
             for src in batch:
                 name, size = download(src, "https://wenxin.baidu.com/")
                 log("百度 saved %s (%d bytes)" % (name, size))
@@ -1430,6 +1436,8 @@ ENGINE_LABEL = {"doubao": "豆包", "qianwen": "千问", "wan": "通义万相",
                 "baidu": "百度文心", "wan27": "wan27ai", "vidu": "Vidu", "libtv": "LibTV"}
 # 哪些引擎真的会把参考图传给网页（其余 3 个收到 images 只会静默忽略）。
 # 各渠道参考图上限见 references/engines.md：wan27=9、runow/rhai/jimeng=6、doubao/qianwen/hunyuan=3。
+# ⚠️ baidu 故意不在列表里：它只能在「对话模式」挂图，而出图固定 1:1（实测 600×600），
+#    拿去做 9:16 分镜会静默变方图。显式 model=baidu-image 时仍会走上传（见 baidu_driver）。
 REF_CAPABLE = ("doubao", "qianwen", "runow", "rhai", "wan27", "jimeng", "hunyuan", "vidu", "libtv")
 
 # 额度/风控类失败：允许一次「合规重试」，再不行直接换引擎
@@ -1506,8 +1514,9 @@ def generate_with_fallback(prompt, n=1, images=None, prefer=None, allow_fallback
 
     if images:
         if prefer in ENGINES and prefer not in REF_CAPABLE:
-            log("⚠️ 渠道 %s 不支持参考图，本次 %d 张参考图会被忽略（按你显式指定执行）"
-                % (ENGINE_LABEL.get(prefer, prefer), len(images)))
+            extra = "（百度只能对话模式挂图，出图固定 1:1）" if prefer == "baidu" else ""
+            log("⚠️ 渠道 %s 不在推荐参考图列表%s，仍按你显式指定执行"
+                % (ENGINE_LABEL.get(prefer, prefer), extra))
         else:
             dropped = [e for e in order if e not in REF_CAPABLE]
             order = [e for e in order if e in REF_CAPABLE]

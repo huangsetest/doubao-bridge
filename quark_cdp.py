@@ -194,11 +194,36 @@ def close_tab(target_id):
 
     复用别人的标签页会把页面状态越攒越脏（历史结果、输入框残留、滚动位置），
     所以驱动改成「每次新开 + 用完真关」。
+
+    ⚠️ 两个坑（2026-12-09 实测 Chrome 144）：
+    1. 必须用绕代理的 _OPENER。裸 urllib 会走系统代理 15722，`/json/close/` 直接 404，
+       于是标签页从来没被关掉，越堆越多。
+    2. 万一 HTTP 端点还是不通，用浏览器级 CDP `Target.closeTarget` 兜底。
     """
+    tid = (target_id or "").strip()
+    if not tid:
+        return "EMPTY"
     try:
-        with urllib.request.urlopen(
-                "http://127.0.0.1:%d/json/close/%s" % (port(), target_id),
-                timeout=10) as r:
+        with _OPENER.open("http://127.0.0.1:%d/json/close/%s" % (port(), tid), timeout=10) as r:
             return r.read().decode("utf-8", "replace").strip()
     except Exception as e:  # noqa: BLE001
-        return "ERR:%s" % e
+        err = e
+    try:
+        v = _http(port(), "/json/version", timeout=5)
+        ws = websocket.create_connection(
+            v["webSocketDebuggerUrl"], timeout=10, suppress_origin=True)
+        try:
+            ws.send(json.dumps({"id": 1, "method": "Target.closeTarget",
+                                "params": {"targetId": tid}}))
+            for _ in range(20):
+                msg = json.loads(ws.recv())
+                if msg.get("id") == 1:
+                    return "CDP_OK"
+        finally:
+            try:
+                ws.close()
+            except Exception:  # noqa: BLE001
+                pass
+        return "CDP_NO_ACK"
+    except Exception as e:  # noqa: BLE001
+        return "ERR:%s / CDP:%s" % (err, e)

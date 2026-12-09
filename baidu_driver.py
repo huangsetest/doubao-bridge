@@ -26,8 +26,11 @@ import quark_cdp as cdp
 WENXIN_URL = "https://wenxin.baidu.com/"
 LOAD_TIMEOUT = 45
 POLL_TIMEOUT = 420
+STALL_TIMEOUT = 120      # 提交后这么久既没新图、页面也没有「生成中」迹象 → 判静默失败
 _QUOTA_HINTS = ("次数已用完", "额度不足", "开通会员", "购买", "余额不足", "今日次数")
-_FAIL_HINTS = ("生成失败", "无法生成", "不符合规范", "换个描述", "内容违规", "审核未通过")
+_FAIL_HINTS = ("生成失败", "无法生成", "不符合规范", "换个描述", "内容违规", "审核未通过",
+               "请先上传图片", "请先上传参考图", "未能理解图片")
+_GEN_HINTS = ("生成中", "绘制中", "图片灵感", "正在生成", "排队中")
 
 
 def _is_baidu(t):
@@ -64,31 +67,31 @@ def _wait_ready(tab, timeout=LOAD_TIMEOUT):
 
 
 def _tab(log):
-    """返回 (tab, tid, own)。own=True 表示这个标签页是我们新开的，用完可以关。"""
-    for t in cdp.targets():
-        if _is_home(t):
-            try:
-                tab = cdp.Tab(t["webSocketDebuggerUrl"], timeout=15)
-                if _wait_ready(tab, timeout=8).get("e"):
-                    return tab, t["id"], False
-                tab.close()
-            except Exception:  # noqa: BLE001
-                continue
+    """总是新开一个干净标签页。
+
+    ⚠️ 以前会复用老板已开的文心首页：一旦两个请求同时拿到同一个标签，
+    两个线程抢同一个 CDP session 互相阻塞，表现就是「卡死」（无日志、无进度）。
+    而且复用页会带着上一轮的草稿文本 / 残留附件，导致提交后被判「请先上传图片」。
+    """
     t = cdp.new_tab(WENXIN_URL)
     log("  百度：新建标签页 %s" % t["id"][:8])
     tab = cdp.Tab(t["webSocketDebuggerUrl"], timeout=25)
     if not _wait_ready(tab).get("e"):
+        try:
+            cdp.close_tab(t["id"])
+        except Exception:  # noqa: BLE001
+            pass
         raise RuntimeError("百度输入框未出现（页面加载失败/未登录）")
-    time.sleep(2)
+    time.sleep(1.5)
     return tab, t["id"], True
-    return tab, t["id"]
 
 
 def _click_xy(tab, x, y):
     for typ in ("mouseMoved", "mousePressed", "mouseReleased"):
         kw = {"type": typ, "x": x, "y": y}
         if typ != "mouseMoved":
-            kw.update(button="left", clickCount=1)
+            # buttons 必须显式给（按下 1 / 抬起 0），否则 React 不认这次点击且不报错
+            kw.update(button="left", clickCount=1, buttons=1 if typ == "mousePressed" else 0)
         tab.send("Input.dispatchMouseEvent", **kw)
         time.sleep(0.12)
 
@@ -152,6 +155,93 @@ def _rect(tab, js):
 
 
 RATIO_TRIGGER = "document.querySelector('.ci-filter-trigger[title=\"比例\"]')"
+
+
+# ---------------------------------------------------------------- 参考图（对话模式）
+
+_PREFIX_ON_JS = ("(()=>{const p=document.querySelector('.ci-prefix[data-function-type=\"photo_editing\"]');"
+                 "return (p&&p.offsetParent!==null)?'ON':'OFF'})()")
+
+_REF_COUNT_JS = ("(()=>{const c=document.querySelector('.ci-file-container');"
+                 "return String(c?c.querySelectorAll('img.ci-image-bg').length:0)})()")
+
+
+def _ref_count(tab):
+    try:
+        return int(str(tab.eval(_REF_COUNT_JS)) or "0")
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _ensure_chat_mode(tab):
+    """带参考图时必须留在「对话」模式。
+
+    ⚠️ 2026-12-09 实测：`图片生成` 模式的工具栏只有 语音/清空/发送，**没有上传入口**；
+    在对话模式挂好图再点「图片生成」会**清空附件**，然后页面回
+    「请先上传图片，我再帮你完成处理哦～」并且永远不出图（= 用户看到的卡死）。
+    所以有参考图时一律走对话模式，比例只能靠提示词（对话出图默认 1:1）。
+    """
+    if str(tab.eval(_PREFIX_ON_JS)) != "ON":
+        return "CHAT"
+    d = _rect(tab, "document.querySelector('.ci-toolbar-prefix-close')")
+    if d:
+        _click_xy(tab, d["x"], d["y"])
+    else:
+        tab.eval("(()=>{const c=document.querySelector('.ci-toolbar-prefix-close');"
+                 "if(c)c.dispatchEvent(new MouseEvent('click',{bubbles:true}));return 1})()")
+    for _ in range(16):
+        time.sleep(0.5)
+        if str(tab.eval(_PREFIX_ON_JS)) != "ON":
+            return "CHAT"
+    return "CHAT_FAIL"
+
+
+def _upload_refs(tab, paths, log=print):
+    """对话模式上传参考图：点「+」→「上传文件或图片」→ 拦截文件选择器 → 注入全部文件。
+
+    返回实际挂上的张数。文件选择器是**动态弹出**的，必须
+    Page.setInterceptFileChooserDialog 拦住，再用 DOM.setFileInputFiles 按
+    backendNodeId 注入；直接给页面上那个常驻 hidden input 塞文件 React 不认。
+    """
+    want = len(paths)
+    if _ref_count(tab) >= want:
+        return _ref_count(tab)
+
+    for attempt in range(1, 4):
+        d = _rect(tab, "document.querySelector('#ci-merge-upload-btn')")
+        if not d:
+            time.sleep(1.0)
+            continue
+        _click_xy(tab, d["x"], d["y"])          # 弹出上传菜单
+        time.sleep(0.8)
+        it = _rect(tab, "document.querySelector('.ci-merge-upload-item')")
+        if not it:
+            continue                            # 菜单没出来，重试
+        try:
+            tab.send("Page.enable")
+            tab.send("Page.setInterceptFileChooserDialog", enabled=True)
+        except Exception:  # noqa: BLE001
+            pass
+        _click_xy(tab, it["x"], it["y"])
+        ev = tab.wait_event("Page.fileChooserOpened", timeout=6)
+        try:
+            tab.send("Page.setInterceptFileChooserDialog", enabled=False)
+        except Exception:  # noqa: BLE001
+            pass
+        if not ev or not ev.get("backendNodeId"):
+            log("  百度：上传菜单点了但没弹文件选择器（第 %d 次）" % attempt)
+            continue
+        tab.send("DOM.setFileInputFiles", files=list(paths), backendNodeId=ev["backendNodeId"])
+        for i in range(26):                     # 最多等 26s 让缩略图挂上
+            time.sleep(1.0)
+            got = _ref_count(tab)
+            if got >= want:
+                return got
+        log("  百度：参考图只挂上 %d/%d 张（第 %d 次）" % (_ref_count(tab), want, attempt))
+        if _ref_count(tab) >= want:
+            return _ref_count(tab)
+    return _ref_count(tab)
+
 
 
 def _set_ratio(tab, ratio):
@@ -264,15 +354,33 @@ def _body(tab):
         return ""
 
 
-def generate(prompt, ratio="9:16", timeout=POLL_TIMEOUT, log=print):
-    """生图，返回图片 URL 列表（864px 带水印）。"""
+def generate(prompt, ratio="9:16", timeout=POLL_TIMEOUT, log=print, refs=None):
+    """生图，返回图片 URL 列表（864px 带水印）。
+
+    refs：本地参考图路径列表（≤3）。非空时走「对话模式」上传，提示词里用
+          「第N张图」指代（和别的渠道一致，由 bridge.humanize_refs 翻译）。
+          ⚠️ 对话模式出图固定 1:1（实测 600×600），比例参数对它无效。
+    """
     tab, tid, own = _tab(log)
     try:
-        mode = _ensure_image_mode(tab)
-        log("  百度：图片生成模式 %s" % mode)
-        if str(mode).startswith("FAIL"):
-            raise RuntimeError("百度切不到「图片生成」模式（%s）" % mode)
-        log("  百度：比例 %s" % _set_ratio(tab, ratio))
+        if refs:
+            mode = _ensure_chat_mode(tab)
+            log("  百度：参考图 %d 张（对话模式，出图 1:1）" % len(refs))
+            if str(mode).startswith("CHAT_FAIL"):
+                raise RuntimeError("百度退回不了「对话」模式（%s）" % mode)
+            got = _upload_refs(tab, refs, log)
+            if got <= 0:
+                raise RuntimeError("百度参考图上传失败（0 张挂上）")
+            log("  百度：参考图 %d/%d 已挂上" % (got, len(refs)))
+            if got < len(refs):
+                log("  百度：⚠️ 只挂上 %d/%d 张，继续生成" % (got, len(refs)))
+        else:
+            mode = _ensure_image_mode(tab)
+            log("  百度：图片生成模式 %s" % mode)
+            if str(mode).startswith("FAIL"):
+                raise RuntimeError("百度切不到「图片生成」模式（%s）" % mode)
+            log("  百度：比例 %s" % _set_ratio(tab, ratio))
+
         baseline = _results(tab)
         log("  百度：基线图 %d 张" % len(baseline))
         n = _fill(tab, prompt)
@@ -284,8 +392,10 @@ def generate(prompt, ratio="9:16", timeout=POLL_TIMEOUT, log=print):
         log("  百度：已提交")
 
         t0 = time.time()
+        last_tick = 0
         while time.time() - t0 < timeout:
-            time.sleep(5)
+            time.sleep(4)
+            el = time.time() - t0
             body = _body(tab)
             for h in _QUOTA_HINTS:
                 if h in body:
@@ -299,14 +409,27 @@ def generate(prompt, ratio="9:16", timeout=POLL_TIMEOUT, log=print):
                 urls = sorted(_results(tab) - baseline)
                 log("  百度：出图 %d 张（%.0fs）" % (len(urls), time.time() - t0))
                 return urls
+            # 心跳 + 静默失败检测：不再让请求在页面上空转到 420s
+            if el >= last_tick + 30:
+                last_tick = el
+                gen = any(h in body for h in _GEN_HINTS)
+                log("  百度：仍在生成 %.0fs%s（页面图 %d 张）"
+                    % (el, "" if gen else "·无生成迹象", len(_results(tab))))
+                if not gen and el >= STALL_TIMEOUT:
+                    raise RuntimeError(
+                        "百度提交后 %ds 无任何生成迹象（既无「生成中」也无新图），"
+                        "多为附件没挂上或页面拦了：%s" % (el, body[-120:].replace("\n", "/")))
         raise RuntimeError("百度生成超时 %ds，页面尾部: %s" % (timeout, _body(tab)[-120:]))
     finally:
-        # 自己新开的标签关掉；复用老板已开的首页就别动
+        # 必须用 cdp.close_tab 真关页面；tab.close() 只断 websocket，页面会一直堆着
         if own:
             try:
-                tab.close()
+                cdp.close_tab(tid)
             except Exception:  # noqa: BLE001
-                pass
+                try:
+                    tab.close()
+                except Exception:  # noqa: BLE001
+                    pass
 
 
 def ready():
@@ -320,7 +443,9 @@ def ready():
             d = _wait_ready(tab, timeout=8)
             body = d.get("b") or ""
             out["logged_in"] = not re.search(r"登录|扫码", body)
-            out["image_mode"] = _ensure_image_mode(tab)
+            # 只读探测，别在老板正用的页面上点「图片生成」改状态
+            out["image_mode"] = "ON" if str(tab.eval(_PREFIX_ON_JS)) == "ON" else "OFF"
+            out["refs_supported"] = True
             tab.close()
     except Exception as e:  # noqa: BLE001
         out["error"] = str(e)
