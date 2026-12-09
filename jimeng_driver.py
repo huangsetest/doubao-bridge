@@ -109,32 +109,92 @@ def _set_count(tab, n=1):
     return now
 
 
+# 参数条按钮：文本形如「16:9 2K」「9:16 2K」「1:1 2K」（中间是换行，归一成空格）
+_BAR_SEL = ("[...document.querySelectorAll('button')].find(e=>"
+            "e.offsetParent!==null&&/^\\d+:\\d+\\s+\\d?K$/.test("
+            "(e.innerText||'').replace(/\\s+/g,' ').trim()))")
+
+
+def _click(tab, x, y, pause=0.12):
+    """CDP 坐标点击，必须带 buttons —— 不带的话 React 组件完全不响应。"""
+    tab.send("Input.dispatchMouseEvent", type="mouseMoved", x=x, y=y, buttons=0)
+    time.sleep(pause)
+    tab.send("Input.dispatchMouseEvent", type="mousePressed", x=x, y=y,
+             button="left", buttons=1, clickCount=1)
+    time.sleep(pause)
+    tab.send("Input.dispatchMouseEvent", type="mouseReleased", x=x, y=y,
+             button="left", buttons=0, clickCount=1)
+
+
+def _reveal(tab, expr):
+    """把元素滚到视口中间，返回是否找到。"""
+    return tab.eval("(()=>{const e=%s;if(!e)return 'NONE';"
+                    "e.scrollIntoView({block:'center'});return 'OK';})()" % expr) == "OK"
+
+
+def _center(tab, expr):
+    """取元素中心坐标；取不到返回 None。"""
+    r = tab.eval("(()=>{const e=%s;if(!e)return 'NONE';"
+                 "const rc=e.getBoundingClientRect();"
+                 "if(!rc.width||!rc.height)return 'NONE';"
+                 "return JSON.stringify({x:Math.round(rc.x+rc.width/2),"
+                 "y:Math.round(rc.y+rc.height/2)});})()" % expr)
+    if not r or r == "NONE":
+        return None
+    d = json.loads(r)
+    return d["x"], d["y"]
+
+
+def _bar_text(tab):
+    return (tab.eval("(()=>{const b=%s;"
+                     "return b?b.innerText.replace(/\\s+/g,' ').trim():''})()" % _BAR_SEL)
+            or "")
+
+
 def _set_ratio(tab, ratio):
-    """把画面比例设成目标值（尽力而为，失败不阻断）。"""
+    r"""设画面比例：点参数条 → 面板里点 label.lv-radio → 回读参数条校验。
+
+    ⚠️ 老实现用 /比例|尺寸|画面比/ 找入口按钮 —— 但现在的参数条文本是「16:9 2K」，
+       三个词一个都不含，于是面板永远打不开，后面找选项必然 NO_ITEM，
+       比例就一直停在默认值（用户看到的就是「9:16 没改」）。
+       入口必须按 /\d+:\d+\s+\d?K/ 认。
+    ⚠️ 选项是 label.lv-radio，不是 div/li/span，而且要用坐标点击 + 回读校验。
+    """
     if not ratio:
         return "SKIP"
-    try:
-        r = tab.eval(
-            "(()=>{const want='%s';"
-            "const has=[...document.querySelectorAll('button,div[class*=ratio],span[class*=ratio]')]"
-            ".find(e=>{const t=(e.innerText||'').replace(/\\s+/g,' ').trim();"
-            "return t===want||t===want+' 2K'||t.startsWith(want+' ')});"
-            "if(has&&has.offsetParent!==null){has.click();return 'ALREADY'}return 'NEED_PICK'})()" % ratio)
-        if r == "ALREADY":
-            return r
-        # 打开比例面板后按文本挑一项
-        tab.eval(
-            "(()=>{const b=[...document.querySelectorAll('button,div[role=button]')]"
-            ".find(e=>/比例|尺寸|画面比/.test((e.innerText||'').trim())&&e.offsetParent!==null);"
-            "if(b){b.click();return 'OPEN'}return 'NONE'})()")
-        time.sleep(1.2)
-        picked = tab.eval(
-            "(()=>{const want='%s';const it=[...document.querySelectorAll('div,li,span')]"
-            ".filter(e=>e.children.length===0&&(e.innerText||'').trim()===want&&e.offsetParent!==null);"
-            "if(!it.length)return 'NO_ITEM';it[0].click();return 'PICKED'})()" % ratio)
-        return picked
-    except Exception as e:  # noqa: BLE001
-        return "ERR:%s" % e
+    cur = _bar_text(tab)
+    if cur.startswith(ratio):
+        return "ALREADY:%s" % cur
+    if not _reveal(tab, _BAR_SEL):
+        return "NO_BAR"
+    time.sleep(0.3)
+    pos = _center(tab, _BAR_SEL)
+    if not pos:
+        return "NO_BAR_POS"
+    _click(tab, *pos)
+    time.sleep(1.5)
+
+    opt = ("[...document.querySelectorAll('label.lv-radio')].find(e=>"
+           "(e.innerText||'').trim()==='%s'&&e.offsetParent!==null)" % ratio)
+    if not _reveal(tab, opt):
+        # 面板可能没开（点偏/动画未完成），再点一次
+        _click(tab, *pos)
+        time.sleep(1.5)
+        if not _reveal(tab, opt):
+            return "NO_ITEM(bar=%s)" % _bar_text(tab)
+    time.sleep(0.3)
+    p2 = _center(tab, opt)
+    if p2:
+        _click(tab, *p2)
+    time.sleep(1.0)
+    now = _bar_text(tab)
+    if now.startswith(ratio):
+        return "PICKED:%s" % now
+    # 兜底：JS click（有些版本 lv-radio 直接监听 click）
+    tab.eval("(()=>{const e=%s;if(e){e.click();return 1}return 0})()" % opt)
+    time.sleep(1.0)
+    now = _bar_text(tab)
+    return ("PICKED_JS:%s" if now.startswith(ratio) else "FAIL:%s") % now
 
 
 def _fill(tab, prompt):
@@ -186,15 +246,47 @@ def _modal(tab):
 
 
 def _results(tab):
-    """成图集合（只认 aigc_resize_mark 原图）。"""
+    """成图集合：只要真的渲染出大尺寸的 CDN 原图。
+
+    ⚠️ 以前认 aigc_resize_mark —— 那是**低清占位图**：
+       - 只有 13KB 左右，download() 的 20000 字节阈值直接判「图片无效」；
+       - 生图过程中就挂进 DOM，于是「9 秒就出图」，拿回来的是占位图。
+       真正的成图是 https://pXX-dreamina-sign.byteimg.com/tos-cn-i-xxx/HASH~tplv-...
+       -resize:1920:1080.image，用 naturalWidth/Height>=512 把缩略图和占位图滤掉。
+    """
     try:
         raw = tab.eval(
             "JSON.stringify([...document.querySelectorAll('img')]"
-            ".map(i=>i.getAttribute('src')||'')"
-            ".filter(s=>s.indexOf('aigc_resize_mark')>=0))")
+            ".filter(i=>i.naturalWidth>=512&&i.naturalHeight>=512)"
+            ".map(i=>i.currentSrc||i.src||'')"
+            ".filter(s=>s.indexOf('byteimg.com/tos-cn-i-')>=0"
+            "||s.indexOf('aigc_resize_mark')>=0))")
         return set(json.loads(raw or "[]"))
     except Exception:  # noqa: BLE001
         return set()
+
+
+def _results_stable(tab, timeout=24, log=print):
+    """等图片集合稳定后再取基线。
+
+    ⚠️ 带参考图会新开标签页，历史图是懒加载的：立刻取基线可能得到 0 张，
+       提交后历史图才渲染出来，就被当成「刚生成的新图」（同样表现为「9 秒出图」）。
+    """
+    last = None
+    stable = 0
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        cur = _results(tab)
+        if cur == last:
+            stable += 1
+            if stable >= 2:
+                return cur
+        else:
+            stable = 0
+            last = cur
+        time.sleep(2)
+    log("  即梦：基线采样超时（%d 张）" % len(last or []))
+    return last or set()
 
 
 def _body(tab):
@@ -352,7 +444,7 @@ def generate(prompt, ratio="9:16", timeout=POLL_TIMEOUT, log=print, refs=None):
             if not ok:
                 raise RuntimeError("即梦参考图上传全失败（拖拽未生效）")
         log("  即梦：设比例 %s -> %s" % (ratio, _set_ratio(tab, ratio)))
-        baseline = _results(tab)
+        baseline = _results_stable(tab, log=log)
         log("  即梦：基线图 %d 张" % len(baseline))
         n = _fill(tab, prompt)
         log("  即梦：提示词已填（%d 字）" % n)
