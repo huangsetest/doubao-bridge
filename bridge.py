@@ -677,6 +677,12 @@ def generate_jimeng_images(prompt, n=1, images=None):
     file chooser），实现见 jimeng_driver._refs_js。
     """
     raw = humanize_refs(prompt)
+    # 比例优先取提示词里的「画面比例 9:16」，其次环境变量，最后默认 9:16。
+    # 以前只读 JIMENG_RATIO，节点上换成 1:1 也不生效。
+    _m = RATIO_RE.search(raw or "")
+    ratio = (_m.group(1).strip() if _m else "")
+    if ratio not in ("1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3"):
+        ratio = os.environ.get("JIMENG_RATIO", "9:16")
     prompt = clean_prompt(raw, limit=1200)
     refs = _materialize_refs(images, limit=6) if images else []
     if refs:
@@ -687,7 +693,7 @@ def generate_jimeng_images(prompt, n=1, images=None):
         while left > 0:
             batch = jimeng_driver.generate(
                 prompt,
-                ratio=os.environ.get("JIMENG_RATIO", "9:16"),
+                ratio=ratio,
                 timeout=int(os.environ.get("JIMENG_GEN_TIMEOUT", "420")),
                 refs=refs or None,
                 log=log)
