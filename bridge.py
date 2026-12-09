@@ -24,6 +24,7 @@ import threading
 import time
 import urllib.request
 import base64
+import contextlib
 import uuid
 import tempfile
 import io
@@ -65,8 +66,70 @@ GEN_TIMEOUT = int(os.environ.get("DOUBAO_GEN_TIMEOUT", "240"))
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36")
 
-# 同一时刻只允许一个浏览器任务，避免多个 tab 抢同一个豆包会话
-GEN_LOCK = threading.Lock()
+# 生成并发控制。
+#
+# 历史：一把全局 GEN_LOCK 卡住所有引擎 —— 点「元宝生视频」再点「即梦生视频」，
+# 第二个请求会被静默排队（最多等到第一个 900s 超时），看起来就是「不能同时点」。
+#
+# 现在改成「按站点分锁」：
+#   - 同一个站点共用一个锁（元宝图 + 元宝视频、千问图 + 千问视频），否则两个任务抢同一个页面；
+#   - 不同站点可以并行（元宝视频 + 即梦视频 各占一个 tab，互不干扰）。
+# 另有总并发闸门 MAX_CONCURRENT，避免一次开太多重量级视频页把浏览器拖死。
+# 需要退回老行为（全部串行）时设 BRIDGE_GEN_SERIAL=1。
+GEN_LOCK = threading.Lock()          # 兼容：聊天/bsk 等单会话路径仍用它
+SERIAL_ALL = str(os.environ.get("BRIDGE_GEN_SERIAL", "")).lower() in ("1", "true", "yes", "on")
+try:
+    MAX_CONCURRENT = max(1, int(os.environ.get("BRIDGE_MAX_CONCURRENT", "2")))
+except ValueError:
+    MAX_CONCURRENT = 2
+_GEN_SEM = threading.BoundedSemaphore(MAX_CONCURRENT)
+_SITE_LOCKS: dict = {}
+_SITE_LOCKS_GUARD = threading.Lock()
+
+
+def _log_quiet(msg):
+    """日志函数可能在模块后面才定义；这里只做兜底，绝不让日志影响生成。"""
+    try:
+        log(msg)
+    except Exception:
+        pass
+
+
+def _site_lock(site):
+    with _SITE_LOCKS_GUARD:
+        lk = _SITE_LOCKS.get(site)
+        if lk is None:
+            lk = _SITE_LOCKS[site] = threading.Lock()
+        return lk
+
+
+@contextlib.contextmanager
+def gen_slot(site):
+    """按站点排队：同站点串行，跨站点并行，总并发不超过 MAX_CONCURRENT。"""
+    if SERIAL_ALL:
+        with GEN_LOCK:
+            yield
+        return
+    t0 = time.time()
+    _GEN_SEM.acquire()
+    waited_total = time.time() - t0
+    try:
+        lk = _site_lock(site)
+        t1 = time.time()
+        lk.acquire()
+        waited_total = time.time() - t0
+        if time.time() - t1 > 2:
+            _log_quiet("  [%s] 同站点排队 %.0fs（该站点同一时刻只跑一个任务）"
+                       % (site, time.time() - t1))
+        elif waited_total > 2:
+            _log_quiet("  [%s] 总并发已满（%d），等待 %.0fs"
+                       % (site, MAX_CONCURRENT, waited_total))
+        try:
+            yield
+        finally:
+            lk.release()
+    finally:
+        _GEN_SEM.release()
 
 # bsk daemon 状态缓存：(时间戳, 是否就绪, 是否正在探测)
 _DAEMON_CACHE = (0.0, False, False)
@@ -437,7 +500,7 @@ def generate(prompt, n=1, images=None):
     if refs:
         log("  豆包：参考图 %d 张" % len(refs))
     urls = []
-    with GEN_LOCK:
+    with gen_slot('doubao'):
         for i in range(max(1, min(n, 4))):
             srcs = doubao_cdp_driver.generate(
                 prompt, timeout=int(os.environ.get("DOUBAO_GEN_TIMEOUT", "300")),
@@ -541,7 +604,7 @@ def generate_qwen_images(prompt, n=1, images=None):
             log("  CDP 不可用(%s)，回退 bsk" % e)
             cdp = None
             driver = "bsk"
-    with GEN_LOCK:
+    with gen_slot('qianwen'):
         for i in range(max(1, min(n, 4))):
             if driver == "cdp" and cdp is not None:
                 src = cdp.generate_qwen(prompt, ratio=ratio, refs=refs, log=log,
@@ -577,7 +640,7 @@ def generate_hunyuan_images(prompt, n=1, images=None):
     if refs:
         log("  元宝：参考图 %d 张" % len(refs))
     urls = []
-    with GEN_LOCK:
+    with gen_slot('yuanbao'):
         left = max(1, min(int(n or 1), 4))
         while left > 0:
             batch = hunyuan_driver.generate(
@@ -616,7 +679,7 @@ def generate_jimeng_images(prompt, n=1, images=None):
     if refs:
         log("  即梦：参考图 %d 张" % len(refs))
     urls = []
-    with GEN_LOCK:
+    with gen_slot('jimeng'):
         left = max(1, min(int(n or 1), 4))
         while left > 0:
             batch = jimeng_driver.generate(
@@ -682,7 +745,7 @@ def generate_jimeng_video(prompt, images=None, duration=5, ratio="9:16",
     refs = _materialize_refs(images, limit=2) if images else []
     if refs:
         log("  即梦视频：参考帧 %d 张" % len(refs))
-    with GEN_LOCK:
+    with gen_slot('jimeng'):
         outs = jimeng_video_driver.generate_video(
             p, refs=refs or None, duration=duration, ratio=ratio,
             resolution=resolution,
@@ -709,7 +772,7 @@ def generate_qianwen_video(prompt, images=None, duration=5, ratio="9:16",
     if refs:
         log("  千问视频：参考图 %d 张" % len(refs))
     want_model = QWEN_MODEL_MAP.get((model or "").strip().lower(), "")
-    with GEN_LOCK:
+    with gen_slot('qianwen'):
         outs = qianwen_video_driver.generate_video(
             p, refs=refs or None, duration=duration, ratio=ratio,
             resolution=resolution, model=want_model,
@@ -735,7 +798,7 @@ def generate_doubao_video(prompt, images=None, duration=5, ratio="9:16",
     p = _video_prompt(prompt)
     refs = _materialize_refs(images, limit=4) if images else []  # 多图参考（上限4）
     want_model = DOUBAO_MODEL_MAP.get((model or "").strip().lower(), "")
-    with GEN_LOCK:
+    with gen_slot('doubao'):
         outs = doubao_video_driver.generate_video(
             prompt=p, refs=refs or None, duration=duration, ratio=ratio,
             model=want_model,
@@ -749,7 +812,7 @@ def generate_hunyuan_video(prompt, images=None, duration=5, ratio="9:16",
     """元宝视频：AI 创作（图生视频）。"""
     p = _video_prompt(prompt)
     refs = _materialize_refs(images, limit=1) if images else []
-    with GEN_LOCK:
+    with gen_slot('yuanbao'):
         outs = yuanbao_video_driver.generate_video(
             prompt=p, refs=refs or None, duration=duration, ratio=ratio,
             timeout=int(os.environ.get("YUANBAO_VIDEO_TIMEOUT", "900")),
@@ -762,7 +825,7 @@ def generate_xiaoyunque_video(prompt, images=None, duration=5, ratio="9:16",
     """小云雀视频：Agent 对话式（CLI 需会员，走网页）。"""
     p = _video_prompt(prompt)
     refs = _materialize_refs(images, limit=4) if images else []
-    with GEN_LOCK:
+    with gen_slot('xiaoyunque'):
         outs = xiaoyunque_video_driver.generate_video(
             p, refs=refs or None, duration=duration, ratio=ratio,
             resolution=resolution, model=(model or "").strip(),
@@ -779,7 +842,7 @@ def generate_kling_video(prompt, images=None, duration=5, ratio="9:16",
     refs = _materialize_refs(images, limit=1) if images else []
     if refs:
         log("  可灵视频：参考图 %d 张" % len(refs))
-    with GEN_LOCK:
+    with gen_slot('kling'):
         outs = kling_video_driver.generate_video(
             p, refs=refs or None, duration=int(duration or 5), ratio=ratio,
             resolution=resolution,
@@ -793,7 +856,7 @@ def generate_runow_video(prompt, images=None, duration=10, ratio="9:16",
     """Runow 视频：runninghub.cn 免费 Minimax H3-RH增强版。"""
     p = _video_prompt(prompt)
     refs = _materialize_refs(images, limit=3) if images else []
-    with GEN_LOCK:
+    with gen_slot('runow'):
         outs = runow_video_driver.generate_video(
             p, refs=refs or None, duration=int(duration or 10), ratio=ratio,
             resolution=resolution,
@@ -807,7 +870,7 @@ def generate_rhai_video(prompt, images=None, duration=10, ratio="9:16",
     """Runow 国际站视频：runninghub.ai 免费 Minimax H3-RH Enhanced。"""
     p = _video_prompt(prompt)
     refs = _materialize_refs(images, limit=3) if images else []
-    with GEN_LOCK:
+    with gen_slot('rhai'):
         outs = rhai_video_driver.generate_video(
             p, refs=refs or None, duration=int(duration or 10), ratio=ratio,
             resolution=resolution,
@@ -821,7 +884,7 @@ def generate_vidu_video(prompt, images=None, duration=4, ratio="16:9",
     """Vidu 视频：vidu.cn 图生/文生视频，生成前检查每日积分。"""
     p = _video_prompt(prompt)
     refs = _materialize_refs(images, limit=3) if images else []
-    with GEN_LOCK:
+    with gen_slot('vidu'):
         urls = vidu_driver.generate_video(
             p, refs=refs or None, duration=int(duration or 4), ratio=ratio,
             resolution=resolution,
@@ -840,7 +903,7 @@ def generate_libtv_video(prompt, images=None, duration=5, ratio="16:9",
     顺序固定：先上传图片，再切「图生视频」——反了不生效。不碰画布。"""
     p = _video_prompt(prompt)
     refs = _materialize_refs(images, limit=3) if images else []
-    with GEN_LOCK:
+    with gen_slot('libtv'):
         urls = libtv_driver.generate_video(
             p, refs=refs or None, duration=int(duration or 5), ratio=ratio,
             resolution=resolution,
@@ -858,7 +921,7 @@ def generate_xiangongyun_video(prompt, images=None, duration=5, ratio="9:16",
     空闲 5 分钟自动释放实例（由云桥 config.yaml 的 idle_timeout 控制）。"""
     p = _video_prompt(prompt)
     refs = _materialize_refs(images, limit=1) if images else []
-    with GEN_LOCK:
+    with gen_slot('xiangongyun'):
         # 云桥 8189 同一时刻只能跑一个云端任务，GEN_LOCK 串行化避免抢卡冲突
         outs = xiangongyun_video_driver.generate_video(
             p, refs=refs or None, duration=duration, ratio=ratio,
@@ -1076,7 +1139,7 @@ def generate_baidu_images(prompt, n=1, images=None):
     if ratio not in ("1:1", "16:9", "9:16", "4:3", "3:4"):
         ratio = "9:16"
     urls = []
-    with GEN_LOCK:
+    with gen_slot('baidu'):
         left = max(1, min(int(n or 1), 4))
         while left > 0:
             batch = baidu_driver.generate(
@@ -1120,7 +1183,7 @@ def generate_wan_images(prompt, n=1, images=None):
     model = os.environ.get("WAN_MODEL", "wan2.7-pro")
     res = os.environ.get("WAN_RES", "2K")
     urls = []
-    with GEN_LOCK:
+    with gen_slot('wan'):
         batch = wan_driver.generate(
             prompt, ratio=ratio, res=res, model=model,
             timeout=int(os.environ.get("WAN_GEN_TIMEOUT", "600")), log=log)
@@ -1154,7 +1217,7 @@ def generate_wan27_images(prompt, n=1, images=None):
         log("  wan27ai：参考图 %d 张" % len(refs))
     res = os.environ.get("WAN27_RES", "2K")
     urls = []
-    with GEN_LOCK:
+    with gen_slot('wan27'):
         left = max(1, min(int(n or 1), 4))
         while left > 0:
             batch = wan27_driver.generate(
@@ -1200,7 +1263,7 @@ def generate_runow_images(prompt, n=1, images=None):
     model = os.environ.get("RUNOW_MODEL", runow_driver.FREE_MODEL)
     res = os.environ.get("RUNOW_RES", "2K")
     urls = []
-    with GEN_LOCK:
+    with gen_slot('runow'):
         left = max(1, min(int(n or 1), 4))
         while left > 0:
             batch = runow_driver.generate(
@@ -1246,7 +1309,7 @@ def generate_rhai_images(prompt, n=1, images=None):
     model = os.environ.get("RHAI_MODEL", rhai_driver.FREE_MODEL)
     res = os.environ.get("RHAI_RES", "2K")
     urls = []
-    with GEN_LOCK:
+    with gen_slot('rhai'):
         left = max(1, min(int(n or 1), 4))
         while left > 0:
             batch = rhai_driver.generate(
@@ -1283,7 +1346,7 @@ def generate_vidu_images(prompt, n=1, images=None):
         ratio = "16:9"
     res = os.environ.get("VIDU_RES", "1080p")
     urls = []
-    with GEN_LOCK:
+    with gen_slot('vidu'):
         left = max(1, min(int(n or 1), 4))
         while left > 0:
             batch = vidu_driver.generate_image(
@@ -1320,7 +1383,7 @@ def generate_libtv_images(prompt, n=1, images=None):
     if ratio not in ("1:1", "16:9", "9:16", "4:3", "3:4"):
         ratio = "16:9"
     urls = []
-    with GEN_LOCK:
+    with gen_slot('libtv'):
         left = max(1, min(int(n or 1), 4))
         while left > 0:
             batch = libtv_driver.generate_image(
