@@ -197,7 +197,55 @@ def _set_ratio(tab, ratio):
     return ("PICKED_JS:%s" if now.startswith(ratio) else "FAIL:%s") % now
 
 
+_PLACEHOLDER_HINT = "描述你想如何调整图片"
+
+
+def _editor_len(tab):
+    """输入框里**真实**的字符数（placeholder 不算）。"""
+    v = tab.eval(
+        "(()=>{const ed=[...document.querySelectorAll('div[contenteditable=true]')]"
+        ".find(e=>(e.className||'').includes('ProseMirror'));"
+        "return ed?String((ed.innerText||'').trim().length):'-1'})()")
+    try:
+        return int(str(v))
+    except Exception:  # noqa: BLE001
+        return -1
+
+
+def _clear_input(tab):
+    """清空输入框（复用标签页时必须先做）。
+
+    ⚠️ 这是「即梦生图老是卡住」的头号原因：
+       不带参考图时驱动会**复用已有标签页**，而输入框里还留着上一轮的提示词。
+       _fill 用的是 paste 事件 —— 语义是**插入**，不是替换 → 提示词一路累加，
+       实测滚到 1633 字（一条 1300 字的长提示词 + 前几轮的残留）。
+       即梦对超长输入是**静默失败**：页面不报错、不生成、也不出红字，
+       驱动于是死等 420s 超时，用户看到的就是「卡住」。
+    """
+    tab.eval(
+        "(()=>{const ed=[...document.querySelectorAll('div[contenteditable=true]')]"
+        ".find(e=>(e.className||'').includes('ProseMirror'))"
+        "||document.querySelector('div[contenteditable=true]');"
+        "if(!ed)return 'NOED';ed.focus();"
+        "document.execCommand('selectAll');document.execCommand('delete');"
+        "return 'CLEARED'})()")
+    time.sleep(0.4)
+    n = _editor_len(tab)
+    # placeholder 也算字符，命中说明其实已经空了
+    txt = str(tab.eval(
+        "(()=>{const ed=[...document.querySelectorAll('div[contenteditable=true]')]"
+        ".find(e=>(e.className||'').includes('ProseMirror'));"
+        "return ed?(ed.innerText||'').trim().slice(0,40):''})()") or "")
+    if _PLACEHOLDER_HINT in txt:
+        return 0
+    return n
+
+
 def _fill(tab, prompt):
+    before = _clear_input(tab)
+    if before > 0:
+        # 清不干净就再试一次（tiptap 偶尔把上一次的选区状态带回来）
+        before = _clear_input(tab)
     tab.eval("window.__jm_pt=%s;'SET'" % json.dumps(prompt, ensure_ascii=False))
     r = tab.eval(
         "(()=>{const ed=[...document.querySelectorAll('div[contenteditable=true]')]"
@@ -211,16 +259,16 @@ def _fill(tab, prompt):
     if m:
         n = int(m.group(1))
     if n < 4:
-        # 兜底：先清空再 insertText
-        tab.eval("(()=>{const ed=document.querySelector('div[contenteditable=true]');"
-                 "if(ed){ed.focus();document.execCommand('selectAll');document.execCommand('delete');}"
-                 "return 'CLEARED'})()")
+        # 兜底：直接 insertText
         tab.send("Input.insertText", text=prompt)
         time.sleep(0.8)
-        n = int(str(tab.eval("(()=>{const ed=document.querySelector('div[contenteditable=true]');"
-                             "return String((ed.innerText||'').trim().length)})()") or "0"))
+        n = max(0, _editor_len(tab))
     if n < 4:
         raise RuntimeError("即梦提示词填写失败（长度 %d）" % n)
+    # 校验没被追加：允许 20% 误差（粘贴可能吃掉换行）
+    if n > len(prompt) * 1.2 + 40:
+        raise RuntimeError("即梦输入框没清干净（要 %d 字，实际 %d 字），"
+                           "拒绝提交以免静默失败" % (len(prompt), n))
     return n
 
 
@@ -260,7 +308,8 @@ def _results(tab):
             ".filter(i=>i.naturalWidth>=512&&i.naturalHeight>=512)"
             ".map(i=>i.currentSrc||i.src||'')"
             ".filter(s=>s.indexOf('byteimg.com/tos-cn-i-')>=0"
-            "||s.indexOf('aigc_resize_mark')>=0))")
+            "||s.indexOf('aigc_resize_mark')>=0"
+            "||s.indexOf('blob:')===0))")
         return set(json.loads(raw or "[]"))
     except Exception:  # noqa: BLE001
         return set()
@@ -287,6 +336,45 @@ def _results_stable(tab, timeout=24, log=print):
         time.sleep(2)
     log("  即梦：基线采样超时（%d 张）" % len(last or []))
     return last or set()
+
+
+def _grab(tab, src, log=print):
+    """把成图变成「Python 侧拿得到的东西」。
+
+    ⚠️ 即梦刚生成的图是 **blob:** URL（页面本地渲染），普通 urllib 下不了
+    （unknown url type: blob）。以前 _results 直接把它过滤掉，于是图明明已经
+    出现在页面上（1600x2848 的 blob），驱动却永远看不到 → 死等 420s 超时，
+    用户看到的就是「即梦生图老是卡住」。
+
+    做法：页面内 fetch(blob) → base64 → 分块（1.5MB/块）拉回 Python，
+    拼成 data:image/png;base64,... 交给 bridge.download() 落盘。
+    拷进 window.__jmCache，多张图重复取时不用重新 fetch。
+    """
+    if not src.startswith("blob:"):
+        return src
+    meta = tab.eval(
+        "(async()=>{const u=%s;"
+        "if(!window.__jmCache||window.__jmCache.u!==u){"
+        "const b=await (await fetch(u)).blob();"
+        "const buf=new Uint8Array(await b.arrayBuffer());"
+        "let s='';const CH=0x8000;"
+        "for(let i=0;i<buf.length;i+=CH)s+=String.fromCharCode.apply(null,buf.subarray(i,i+CH));"
+        "window.__jmCache={u:u,b64:btoa(s),t:b.type||'image/png'};}"
+        "return JSON.stringify({t:window.__jmCache.t,n:window.__jmCache.b64.length});})()"
+        % json.dumps(src), await_promise=True)
+    d = json.loads(meta or "{}")
+    total = int(d.get("n") or 0)
+    mime = d.get("t") or "image/png"
+    if not total:
+        raise RuntimeError("blob 图取回失败（长度 0）")
+    parts = []
+    step = 1_500_000
+    i = 0
+    while i < total:
+        parts.append(str(tab.eval("window.__jmCache.b64.slice(%d,%d)" % (i, i + step)) or ""))
+        i += step
+    log("  即梦：blob 图取回 %.1fMB（%s）" % (total * 0.75 / 1048576, mime))
+    return "data:%s;base64,%s" % (mime, "".join(parts))
 
 
 def _body(tab):
@@ -421,21 +509,34 @@ def generate(prompt, ratio="9:16", timeout=POLL_TIMEOUT, log=print, refs=None):
     refs：本地参考图路径列表（≤6）。非空时先拖拽上传再填提示词，
           提示词里用「第N张图」指代（和别的渠道一致，由 bridge.humanize_refs 翻译）。
 
-    ⚠️ 带参考图时**新开一个标签页**：复用老标签容易停在历史对话上，
-    输入区里残留着上一轮的参考图和长提示词，`_clear_refs` 又清不干净
-    （缩略图上的删除按钮要 hover 才挂载）。新开页 = 干净状态，实测稳。
+    ⚠️ **一律新开标签页**（不管有没有参考图）。复用老标签页的代价实测很大：
+       - 输入框残留上一轮的提示词 → `_fill` 的 paste 是追加语义 → 滚到 1633 字
+         → 即梦静默失败 → 驱动死等 420s（就是「老是卡住」）；
+       - 结果区已堆了十几张历史图、页面滚动位置也在中间 → 新图渲染不出来。
+       新开页 = 输入框空、滚动在顶、历史干净，实测 39s 出图（复用页要 380s）。
+       用完真关掉（`cdp.close_tab`），不会越攒越多。
     """
-    if refs:
+    own_tab = False
+    tid = None
+    try:
         t = cdp.new_tab(JIMENG_URL)
-        log("  即梦：新开标签页 %s（保证参考图区干净）" % t["id"][:8])
+        tid = t["id"]
+        own_tab = True
+        log("  即梦：新开标签页 %s（干净页：输入框空、滚动在顶）" % tid[:8])
         tab = cdp.Tab(t["webSocketDebuggerUrl"], timeout=25)
-        for _ in range(30):
+        for _ in range(40):
             time.sleep(1.5)
-            if tab.eval("(()=>!!document.querySelector('textarea,[contenteditable=\"true\"]'))()") == "true":
+            ok = tab.eval(
+                "(()=>{const ed=[...document.querySelectorAll('div[contenteditable=true]')]"
+                ".find(e=>(e.className||'').includes('ProseMirror'));"
+                "return String(!!ed)})()")
+            if ok == "true":
                 break
-        time.sleep(2.5)
-    else:
-        tab, tid = _tab(log)
+        time.sleep(2.0)
+    except Exception as e:  # noqa: BLE001
+        log("  即梦：新开标签页失败（%s），退回已有标签页" % str(e)[:60])
+        tab, _ = _tab(log)
+        own_tab = False
     try:
         log("  即梦：图片模式 %s" % _ensure_image_mode(tab))
         log("  即梦：生成数量 -> %s" % _set_count(tab, 1))
@@ -455,6 +556,8 @@ def generate(prompt, ratio="9:16", timeout=POLL_TIMEOUT, log=print, refs=None):
         log("  即梦：已提交")
 
         t0 = time.time()
+        last_beat = t0
+        saw_busy = False
         while time.time() - t0 < timeout:
             time.sleep(6)
             modal = _modal(tab)
@@ -464,18 +567,33 @@ def generate(prompt, ratio="9:16", timeout=POLL_TIMEOUT, log=print, refs=None):
             for h in _FAIL_HINTS:
                 if h in body:
                     raise RuntimeError("即梦生成失败: %s" % body[-120:].replace("\n", "/"))
+            if "生成中" in body:
+                saw_busy = True
             new = _results(tab) - baseline
             if new:
                 time.sleep(3)
-                urls = sorted(_results(tab) - baseline)
+                urls = []
+                for src in sorted(_results(tab) - baseline):
+                    urls.append(_grab(tab, src, log=log))
                 log("  即梦：出图 %d 张（%.0fs）" % (len(urls), time.time() - t0))
                 return urls
+            # 心跳：以前超时前日志一片空白，看起来就像卡死
+            if time.time() - last_beat >= 30:
+                last_beat = time.time()
+                log("  即梦：仍在生成 %.0fs（页面大图 %d 张）"
+                    % (time.time() - t0, len(_results(tab))))
+            # 提交没生效就早点报错，别让人干等 420s
+            if not saw_busy and time.time() - t0 > 90:
+                raise RuntimeError("即梦提交后页面没有进入生成状态（90s 无「生成中」、无新图），"
+                                   "可能被风控或静默失败：%s" % body[-120:].replace("\n", "/"))
         raise RuntimeError("即梦生成超时 %ds，页面尾部: %s" % (timeout, _body(tab)[-120:]))
     finally:
         try:
             tab.close()
         except Exception:  # noqa: BLE001
             pass
+        if own_tab and tid:
+            cdp.close_tab(tid)
 
 
 def ready():

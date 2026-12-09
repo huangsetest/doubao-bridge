@@ -187,3 +187,18 @@ def new_tab(url="about:blank"):
         method="PUT")
     with urllib.request.urlopen(req, timeout=25) as r:
         return json.loads(r.read().decode("utf-8", "replace"))
+
+
+def close_tab(target_id):
+    """真关掉标签页（Tab.close() 只关 websocket，页面还留着）。
+
+    复用别人的标签页会把页面状态越攒越脏（历史结果、输入框残留、滚动位置），
+    所以驱动改成「每次新开 + 用完真关」。
+    """
+    try:
+        with urllib.request.urlopen(
+                "http://127.0.0.1:%d/json/close/%s" % (port(), target_id),
+                timeout=10) as r:
+            return r.read().decode("utf-8", "replace").strip()
+    except Exception as e:  # noqa: BLE001
+        return "ERR:%s" % e

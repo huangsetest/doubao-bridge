@@ -363,14 +363,19 @@ def clean_prompt(raw, limit=400):
 
 
 def download(url, referer=None):
-    if not referer:
-        if "qianwen" in url or "quark" in url:
-            referer = "https://create.qianwen.com/"
-        else:
-            referer = "https://www.doubao.com/"
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Referer": referer})
-    with urllib.request.urlopen(req, timeout=180) as r:
-        data = r.read()
+    # data: URI（即梦新图是页面本地 blob，驱动已在页面内转成 base64）
+    if url.startswith("data:"):
+        _head, _sep, _b64 = url.partition(",")
+        data = base64.b64decode(_b64)
+    else:
+        if not referer:
+            if "qianwen" in url or "quark" in url:
+                referer = "https://create.qianwen.com/"
+            else:
+                referer = "https://www.doubao.com/"
+        req = urllib.request.Request(url, headers={"User-Agent": UA, "Referer": referer})
+        with urllib.request.urlopen(req, timeout=180) as r:
+            data = r.read()
     if not data or len(data) < 20000:
         raise RuntimeError("下载到的图片无效（%d 字节）" % len(data))
     if data[:4] == b"RIFF":
