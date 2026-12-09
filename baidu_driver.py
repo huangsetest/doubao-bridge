@@ -285,6 +285,40 @@ def _set_ratio(tab, ratio):
     return "SET(%s)" % (cur or ratio)
 
 
+_CLEAR_CE_JS = r"""
+(()=>{
+  const e=document.querySelector('#ci-editor');
+  if(!e)return 'NO_ED';
+  e.focus();
+  // ⚠️ 切到「图片生成」时百度会自动预填模板：「帮我画 [窗台上的白玫瑰] 。」
+  //   其中「窗台上的白玫瑰」是 ci-custom-input 自定义 chip，不在文本节点里，
+  //   只 selectNodeContents 第一个 .ci-text-node 清不掉 → 每次出图都被塞进白玫瑰。
+  const wipe=()=>{
+    const r=document.createRange();
+    r.selectNodeContents(e);
+    const s=window.getSelection();
+    s.removeAllRanges(); s.addRange(r);
+    document.execCommand('delete');
+  };
+  wipe();
+  if((e.innerText||'').replace(/[\u200b\s]/g,'')) {
+    // 全选删不掉（chip 里还留着字）→ 直接摘掉 chip 再删一次
+    e.querySelectorAll('.ci-custom-input-wrapper').forEach(x=>x.remove());
+    wipe();
+  }
+  // 清完必须把光标放回编辑器末尾，否则紧接着的 Input.insertText 会落空（填 0 字）
+  const r2=document.createRange();
+  r2.selectNodeContents(e); r2.collapse(false);
+  const s2=window.getSelection();
+  s2.removeAllRanges(); s2.addRange(r2);
+  return String((e.innerText||'').replace(/[\u200b\s]/g,'').length)
+})()
+"""
+
+_TEXT_CE_JS = ("(()=>{const e=document.querySelector('#ci-editor');"
+               "return String((e.innerText||'').replace(/[\\u200b\\s]/g,'').length)})()")
+
+
 def _fill(tab, prompt):
     """填提示词。图片模式用 #ci-editor（contenteditable），首页用 #chat-textarea。"""
     kind = tab.eval(
@@ -296,16 +330,15 @@ def _fill(tab, prompt):
         raise RuntimeError("百度输入框未找到")
 
     if kind == "CE":
-        r = tab.eval(
-            "(()=>{const e=document.querySelector('#ci-editor');if(!e)return 'NO_ED';"
-            "e.focus();const n=e.querySelector('.ci-text-node')||e;"
-            "const r=document.createRange();r.selectNodeContents(n);"
-            "const s=window.getSelection();s.removeAllRanges();s.addRange(r);"
-            "document.execCommand('delete');return 'CLEARED'})()")
-        if "NO_ED" in str(r):
+        left = tab.eval(_CLEAR_CE_JS)
+        if str(left) == "NO_ED":
             raise RuntimeError("百度输入框未找到")
-        count_js = ("(()=>{const e=document.querySelector('#ci-editor');"
-                    "return String((e.innerText||'').replace(/\\u200b/g,'').trim().length)})()")
+        try:
+            if int(str(left)) > 0:
+                raise RuntimeError("百度编辑器清不干净（残留 %s 字），拒绝提交" % left)
+        except ValueError:
+            raise RuntimeError("百度编辑器清理异常：%s" % left)
+        count_js = _TEXT_CE_JS
     else:
         # textarea 是 React 受控组件：必须走原生 setter 再派发 input 才会被接管
         tab.eval(
@@ -323,6 +356,10 @@ def _fill(tab, prompt):
         n = 0
     if n < 4:
         raise RuntimeError("百度提示词填写失败（%s 输入框长度 %d）" % (kind, n))
+    # 填完复核：多出来的字数说明还有模板/草稿残留（字符数按去空白算，比 prompt 略少属正常）
+    if n > len(prompt) * 1.2 + 12:
+        raise RuntimeError("百度提示词串味（填了 %d 字，实际 %d 字），拒绝提交"
+                           % (len(prompt), n))
     return n
 
 
