@@ -15,7 +15,7 @@ const rules = [
   },
 ] as const;
 
-const version = "1.1.0";
+const version = "1.2.0";
 
 function withRatio(prompt: string, ratio?: string) {
   if (!ratio) return prompt;
@@ -66,47 +66,26 @@ export default {
   label: "豆包视频（浏览器直连）",
   icon: "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCIgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0Ij48ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImciIHgxPSIwIiB5MT0iMCIgeDI9IjEiIHkyPSIxIj48c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiMzQzZFRjAiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiM3REQzRkMiLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz48cmVjdCB3aWR0aD0iNjQiIGhlaWdodD0iNjQiIHJ4PSIxNiIgZmlsbD0idXJsKCNnKSIvPjxwYXRoIGQ9Ik0yNSAyMGwxOCAxMi0xOCAxMnoiIGZpbGw9IiNmZmYiIG9wYWNpdHk9Ii45NSIvPjwvc3ZnPg==",
   version,
-  readme: `用本机已登录的豆包网页出视频。\n 需要桥接服务运行（127.0.0.1:8095），并保持浏览器里 doubao.com 登录。\n 豆包走「图生视频 + 二次确认」：必须先给一张首帧图，\n 它会先回一版分镜脚本，桥接会自动确认再等出片。\n 支持双图（首帧 + 尾帧），页面原生 multiple 上传。\n 时长可选 4s / 10s / 15s，比例与清晰度以豆包页面参数栏为准。\n 模型：Seedance 2.0 Mini / 2.0 Fast / 2.0 / 2.5 Flash / 2.5。`,
+  readme: `用本机已登录的豆包网页出视频。\n 需要桥接服务运行（127.0.0.1:8095），并保持浏览器里 doubao.com 登录。\n 豆包走「图生视频 + 二次确认」：必须先给一张首帧图，\n 它会先回一版分镜脚本，桥接会自动确认再等出片。\n 支持双图（首帧 + 尾帧），页面原生 multiple 上传。\n 时长 4~15s 可在参数弹层里用滑块调（节点里 4/10/15 都能真生效），比例会按节点选的点上。\n 模型只列免费可用的 Seedance 2.0 Mini / 2.0 Fast；2.0 / 2.5 / 2.5 Flash 需豆包会员，未列出。\n 参考图最多 4 张。`,
   rules,
   models: [
+    // ⚠️ 2026-12-09 实测：只有 Mini / Fast 是免费可用的，
+    // Seedance 2.0 / 2.5 / 2.5 Flash 点下去会弹「豆包订阅」付费墙，型号静默不变
+    //（驱动侧已改成切不过去就报错，但列表里也不该放这些）
     {
       id: "doubao-seedance-2-0-mini",
-      label: "豆包 Seedance 2.0 Mini（日常生成）",
+      label: "豆包 Seedance 2.0 Mini（日常生成 · 免费）",
       type: "video",
-      mode: ["singleImage", "multiImage", "startEndRequired"],
-      imageRatios: ["9:16", "16:9", "1:1"],
+      mode: ["singleImage", "startEndRequired", ["imageReference:4"]],
+      imageRatios: ["9:16", "16:9", "1:1", "3:4", "4:3"],
       durationResolutionMap: [{ duration: [4, 10, 15], resolution: ["720P"] }],
     },
     {
       id: "doubao-seedance-2-0-fast",
-      label: "豆包 Seedance 2.0 Fast（快速出片）",
+      label: "豆包 Seedance 2.0 Fast（快速出片 · 免费）",
       type: "video",
-      mode: ["singleImage", "multiImage", "startEndRequired"],
-      imageRatios: ["9:16", "16:9", "1:1"],
-      durationResolutionMap: [{ duration: [4, 10, 15], resolution: ["720P"] }],
-    },
-    {
-      id: "doubao-seedance-2-0",
-      label: "豆包 Seedance 2.0（进阶画面）",
-      type: "video",
-      mode: ["singleImage", "multiImage", "startEndRequired"],
-      imageRatios: ["9:16", "16:9", "1:1"],
-      durationResolutionMap: [{ duration: [4, 10, 15], resolution: ["720P"] }],
-    },
-    {
-      id: "doubao-seedance-2-5-flash",
-      label: "豆包 Seedance 2.5 Flash（高性价比）",
-      type: "video",
-      mode: ["singleImage", "multiImage", "startEndRequired"],
-      imageRatios: ["9:16", "16:9", "1:1"],
-      durationResolutionMap: [{ duration: [4, 10, 15], resolution: ["720P"] }],
-    },
-    {
-      id: "doubao-seedance-2-5",
-      label: "豆包 Seedance 2.5（旗舰质量）",
-      type: "video",
-      mode: ["singleImage", "multiImage", "startEndRequired"],
-      imageRatios: ["9:16", "16:9", "1:1"],
+      mode: ["singleImage", "startEndRequired", ["imageReference:4"]],
+      imageRatios: ["9:16", "16:9", "1:1", "3:4", "4:3"],
       durationResolutionMap: [{ duration: [4, 10, 15], resolution: ["720P"] }],
     },
   ] satisfies ProviderModel[],

@@ -16,7 +16,7 @@ const rules = [
   },
 ] as const;
 
-const version = "1.1.0";
+const version = "1.2.0";
 
 function withRatio(prompt: string, ratio?: string, hasRefs = false) {
   // 有参考图时千问会自动切成「自适应」（比例跟参考图走），再写死比例反而互相打架
@@ -70,7 +70,7 @@ export default {
   version,
   readme: `用本机已登录的千问网页出视频（create.qianwen.com → 视频生成），不消耗 API 额度。
  需要桥接服务（127.0.0.1:8095）运行，并保持夸克浏览器里 create.qianwen.com 登录。
- 支持 1~2 张图：首帧 + 尾帧（Wan 3.0 首尾过渡）或多参考；驱动一次直塞隐藏 input，
+ 支持 1~2 张图：1 张=单图参考，2 张=多参考（Wan 3.0 为首尾帧过渡）；驱动一次直塞隐藏 input，
  参考图区出现「图片1 图片2」即成功。有参考图时比例走「自适应」，跟参考图原比例。
  模型（720P/5s 实测积分）：HappyHorse 1.1=30、Wan 3.0=45、Wan 3.0 Prime=45、
  Seedance 2.5 Flash=85、Seedance 2.5=125。
@@ -81,7 +81,7 @@ export default {
       id: "qianwen-happyhorse",
       label: "HappyHorse 1.1（细腻生动 · 30 积分）",
       type: "video",
-      mode: ["text", "singleImage", "multiImage"],
+      mode: ["text", "singleImage", ["imageReference:2"]],
       imageRatios: ["9:16", "16:9", "1:1", "3:4", "4:3"],
       durationResolutionMap: [{ duration: [5, 10], resolution: ["720P", "1080P"] }],
     },
@@ -89,7 +89,7 @@ export default {
       id: "qianwen-wan3",
       label: "Wan 3.0（影视级镜头语言 · 45 积分）",
       type: "video",
-      mode: ["text", "singleImage", "multiImage", "startEndRequired"],
+      mode: ["text", "singleImage", "startEndRequired"],
       imageRatios: ["9:16", "16:9", "1:1", "3:4", "4:3"],
       durationResolutionMap: [{ duration: [5, 10], resolution: ["720P", "1080P"] }],
     },
@@ -97,7 +97,7 @@ export default {
       id: "qianwen-wan3-prime",
       label: "Wan 3.0 Prime（最强质量 · 45 积分）",
       type: "video",
-      mode: ["text", "singleImage", "multiImage", "startEndRequired"],
+      mode: ["text", "singleImage", "startEndRequired"],
       imageRatios: ["9:16", "16:9", "1:1", "3:4", "4:3"],
       durationResolutionMap: [{ duration: [5, 10], resolution: ["720P", "1080P"] }],
     },
@@ -105,7 +105,7 @@ export default {
       id: "qianwen-seedance-flash",
       label: "Seedance 2.5 Flash（同品质低价 · 85 积分）",
       type: "video",
-      mode: ["text", "singleImage", "multiImage"],
+      mode: ["text", "singleImage", ["imageReference:2"]],
       imageRatios: ["9:16", "16:9", "1:1", "3:4", "4:3"],
       durationResolutionMap: [{ duration: [5, 10], resolution: ["720P", "1080P"] }],
     },
@@ -113,7 +113,7 @@ export default {
       id: "qianwen-seedance",
       label: "Seedance 2.5（全能参考 · 125 积分）",
       type: "video",
-      mode: ["text", "singleImage", "multiImage"],
+      mode: ["text", "singleImage", ["imageReference:2"]],
       imageRatios: ["9:16", "16:9", "1:1", "3:4", "4:3"],
       durationResolutionMap: [{ duration: [5, 10], resolution: ["720P", "1080P"] }],
     },

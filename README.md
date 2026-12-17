@@ -196,6 +196,34 @@ taskkill /PID <pid> /F
 | `vidu-video` | vidu.cn | 图生视频用 Q4 预览版；文生视频自动切便宜的 Q2；生成前检查免费积分 |
 | `kling-video` | klingai.com | 可灵网页版，已注册但端到端尚未完全验证 |
 | `libtv-video` | libtv.com | 走**对话创作**（`/agent`），有参考图即图生视频；不碰画布。已实测 |
+| `dola-video` | dola.com | 字节海外版 Dola，Dreamina Seedance 2.0 Fast / 1.0，4~10s，6 种比例，纯文生视频（**不进 auto 链路**）|
+
+### dola 视频（2026-12-09 接入，链路已通 · 额度受限）
+
+驱动 `dola_video_driver.py`，走夸克**专用代理实例**（CDP `9444`，`--proxy-server=socks5://127.0.0.1:10888`
+→ VPS 出口），因为 dola 对大陆 IP 一律返回 `{"code":710022003,"msg":"您所在的国家/地区不可用。"}`。
+
+- 比例 3:4 / 4:3 / 9:16 / 16:9 / 1:1 / 21:9（参数面板里的按钮组）；时长 4~10s 每秒一档，
+  滑块 `aria-valuemin=0 / aria-valuemax=6`，**6 就是 10s**（不是 bug）；
+- 只支持纯文生视频，传参考图会被明确拒绝而不是静默丢弃。
+
+**🔴 当前不可用**：账号「近 7 天的免费额度用完了」，dola 提示 **2026-12-15 01:25（GMT+08:00）** 恢复，
+设置里没有会员/充值入口。额度用尽时服务端不报错——消息照发、气泡旁只留一个红色感叹号、
+永远等不到回复，所以驱动用「助手气泡 0 条 + 红色感叹号」判定并抛出明确原因。
+
+**踩过的坑（都已修进驱动）**：
+
+1. **`document.hidden=true` 是万恶之源**：夸克里该标签页在后台时 Chrome 挂起渲染，
+   dola 把输入框渲染成 `visibility:hidden` + `pointer-events:none`，于是 `querySelector('.ProseMirror')`
+   只能拿到隐藏镜像、`focus()` 失败、`Input.insertText` 写不进去（n=0）。
+   必须 `Emulation.setFocusEmulationEnabled(enabled=True)`。
+2. **发送按钮只能真实鼠标坐标点击**（`Input.dispatchMouseEvent` 三连）；合成 `pointerdown` 不触发 React `onClick`。
+3. 填词点击点用 `[data-testid=chat_input_input]` 左侧 40px，并校验 `activeElement` 是否 `ProseMirror` 再重试。
+4. **媒体生成的底栏只存在于新会话**：已有会话里底栏变成「云电脑/项目/技能」+ 模型 chip，没有「视频生成」，
+   所以每轮先回 `https://www.dola.com/chat/`。
+5. 功能 chips 与参数条都比输入框晚 5~20s 渲染，全部要轮询，别信一次 `querySelector`。
+6. 时长方向键偶发丢键（按 5 次只生效 3 次）→ 驱动按「读参数 chip 上的 `· Ns` → 补差值」闭环校准，最多 3 轮。
+
 
 生图侧新增：`vidu-image`、`rhai-image`、`libtv-image` 已接入；显式指定 model 时不再静默降级到其他引擎。
 `libtv-image` 已实测（对话创作 → 图片生成 → Seedream 5.5）：参考图直挂、约 6 积分、
