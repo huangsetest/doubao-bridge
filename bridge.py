@@ -28,6 +28,16 @@ import contextlib
 import uuid
 import tempfile
 import io
+
+# 浏览器选择：browser.cfg 写 chrome → 驱动走 Chrome 9222；否则默认夸克 9333~9336。
+# 必须在 import quark_cdp 之前设置（PORTS 在模块顶层读环境变量）。
+try:
+    _cfg = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                             "browser.cfg"), encoding="utf-8").read().strip().lower()
+    if _cfg == "chrome" and not os.environ.get("CDP_PORT"):
+        os.environ["CDP_PORT"] = "9222"
+except Exception:  # noqa: BLE001
+    pass
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -46,6 +56,7 @@ import rhai_video_driver
 import vidu_driver
 import libtv_driver
 import elevenlabs_driver
+import dola_video_driver
 import xiangongyun_video_driver
 import qwen_driver
 import wan_driver
@@ -722,7 +733,7 @@ VIDEO_LABEL = {"jimeng": "即梦", "qianwen": "千问", "doubao": "豆包",
                "hunyuan": "元宝", "xiaoyunque": "小云雀", "kling": "可灵",
                "runowVideo": "Runow", "rhaiVideo": "Runow国际站",
                "viduVideo": "Vidu", "libtvVideo": "LibTV",
-               "xiangongyunVideo": "仙宫云H3"}
+               "xiangongyunVideo": "仙宫云H3", "dolaVideo": "dola"}
 VIDEO_ORDER = ("jimeng", "qianwen", "doubao", "hunyuan", "xiaoyunque",
                "kling", "runowVideo", "rhaiVideo", "viduVideo", "libtvVideo",
                "xiangongyunVideo")
@@ -945,6 +956,34 @@ def generate_xiangongyun_video(prompt, images=None, duration=5, ratio="9:16",
     return _video_urls(outs, "xiangongyunVideo")
 
 
+# Toonflow model id -> dola 网页模型精确名（页面模型 chip 上显示的名字）
+DOLA_MODEL_MAP = {
+    "dola-seedance-2-0-fast": "Dreamina Seedance 2.0 Fast",
+    "dola-seedance-1-0": "Dreamina Seedance 1.0",
+}
+
+
+def generate_dola_video(prompt, images=None, duration=5, ratio="9:16",
+                        resolution="720P", model=None):
+    """dola 视频（字节海外版 Dola AI，夸克代理实例 9444，见 dola_video_driver）。
+
+    ⚠️ 2026-12-09 实测：账号近 7 天免费额度已用尽（dola 提示 2026-12-15 01:25 恢复），
+    额度恢复前调用会返回「额度已用尽」。链路本身已验证可用（填词/参数/发送/成片解析）。
+    ⚠️ 不放进 VIDEO_ORDER：额度不稳，绝不能被 auto 链路自动选中。
+    """
+    p = _video_prompt(prompt)
+    if images:
+        # 网页端目前只做纯文生视频，参考图先明确拒绝，不做静默忽略
+        raise RuntimeError("dola 视频暂不支持参考图/首尾帧，请改为纯文生视频")
+    want_model = DOLA_MODEL_MAP.get((model or "").strip().lower(), "")
+    with gen_slot('dola'):
+        outs = dola_video_driver.generate_video(
+            p, ratio=ratio, duration=duration, model=want_model,
+            timeout=int(os.environ.get("DOLA_VIDEO_TIMEOUT", "900")),
+            log=log)
+    return _video_urls(outs, "dolaVideo")
+
+
 VIDEO_FUNCS = {
     "xiangongyunVideo": generate_xiangongyun_video,
     "jimeng": generate_jimeng_video,
@@ -957,6 +996,7 @@ VIDEO_FUNCS = {
     "rhaiVideo": generate_rhai_video,
     "viduVideo": generate_vidu_video,
     "libtvVideo": generate_libtv_video,
+    "dolaVideo": generate_dola_video,
 }
 
 
@@ -977,6 +1017,10 @@ def video_engine_of(model):
         return "viduVideo"
     if "rhai" in m or "runninghub.ai" in m or "runninghub-ai" in m:
         return "rhaiVideo"
+    if "dola" in m:
+        # ⚠️ 必须在 dreamina/seedance → jimeng 之前判，否则 'dola-seedance-2-0-fast'
+        #    会被即梦抢走（dola 的模型名里就带 Seedance）
+        return "dolaVideo"
     if "runow" in m:
         return "runowVideo"
     if "kling" in m or "可灵" in m:
@@ -1018,6 +1062,9 @@ def generate_video_with_fallback(prompt, engine="", images=None, duration=5,
                     kwargs["model"] = model  # 小云雀 xyq-* 型号
                 if mode:
                     kwargs["mode"] = mode  # reference / startEnd
+            elif e == "dolaVideo":
+                if model:
+                    kwargs["model"] = model  # dola-seedance-2-0-fast / -1-0
             urls = VIDEO_FUNCS[e](prompt, **kwargs)
             if urls:
                 return urls, e, len(errors) + 1

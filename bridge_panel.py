@@ -89,7 +89,16 @@ def check_watchdog():
 
 
 def check_cdp():
-    """夸克调试端口：9333/9334/9335/9336 任意一个在线即可。"""
+    """当前所选浏览器的调试端口是否在线（Chrome 9222 / 夸克 9333~9336）。"""
+    if get_browser() == "chrome":
+        b = _get("http://127.0.0.1:9222/json/version", 2)
+        if not b:
+            return False, "未监听"
+        try:
+            d = json.loads(b.decode("utf-8"))
+            return True, (d.get("Browser") or "").split("/")[0] or "在线"
+        except Exception:  # noqa: BLE001
+            return True, "在线"
     for p in QUARK_PORTS:
         b = _get("http://127.0.0.1:%s/json/version" % p, 2)
         if not b:
@@ -102,11 +111,21 @@ def check_cdp():
     return False, "未监听"
 
 
-def doubao_tab_count():
+def browser_list_url():
+    """当前所选浏览器 CDP /json/list 的地址（拿不到返回 None）。"""
+    if get_browser() == "chrome":
+        if _get("http://127.0.0.1:9222/json/version", 1):
+            return "http://127.0.0.1:9222/json/list"
+        return None
     for p in QUARK_PORTS:
-        b = _get("http://127.0.0.1:%s/json/list" % p, 2)
-        if b:
-            break
+        if _get("http://127.0.0.1:%s/json/version" % p, 1):
+            return "http://127.0.0.1:%s/json/list" % p
+    return None
+
+
+def doubao_tab_count():
+    u = browser_list_url()
+    b = _get(u, 2) if u else None
     if not b:
         return 0
     try:
@@ -176,10 +195,52 @@ def start_quark():
     return True, "已发出启动命令"
 
 
-def wait_quark(timeout=25):
+CHROME_EXE = r"C:\Users\Administrator\AppData\Local\Google\Chrome\Bin\chrome.exe"
+
+
+def start_chrome():
+    """带调试端口启动 Chrome（9222，固定独立 user-data-dir）。"""
+    if not os.path.exists(CHROME_EXE):
+        return False, "找不到 Chrome（%s）" % CHROME_EXE
+    args = ('--remote-debugging-port=9222 '
+            '--user-data-dir="C:\\ChromeDebugTmp"')
+    subprocess.Popen('cmd /c start "" "%s" %s' % (CHROME_EXE, args),
+                     shell=True, cwd=DIR,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return True, "已发出启动命令"
+
+
+BROWSER_CFG = os.path.join(DIR, "browser.cfg")
+
+
+def get_browser():
+    """读 browser.cfg：'chrome' 用 Chrome(9222)，其它/缺省用夸克(9333~9336)。"""
+    try:
+        v = open(BROWSER_CFG, encoding="utf-8").read().strip().lower()
+    except Exception:  # noqa: BLE001
+        return "quark"
+    return "chrome" if v == "chrome" else "quark"
+
+
+def set_browser(name):
+    with open(BROWSER_CFG, "w", encoding="utf-8") as f:
+        f.write("chrome" if name == "chrome" else "quark")
+
+
+def browser_debug_ok(name):
+    if name == "chrome":
+        return bool(_get("http://127.0.0.1:9222/json/version", 1))
+    return quark_debug_ok()
+
+
+def start_browser(name):
+    return start_chrome() if name == "chrome" else start_quark()
+
+
+def wait_browser(name, timeout=25):
     for _ in range(int(timeout / 1.5)):
         time.sleep(1.5)
-        if quark_debug_ok():
+        if browser_debug_ok(name):
             return True
     return False
 
@@ -246,15 +307,16 @@ class Panel:
             "bridge": check_bridge(), "watchdog": check_watchdog(),
             "cdp": check_cdp(), "tabs": doubao_tab_count()}))
 
-        # 夸克调试端口：不在就自动带参拉起（用户不用再双击第二个文件）
-        if not quark_debug_ok():
-            Q.put(("msg", "夸克没带调试端口，正在自动启动…"))
-            okq, msgq = start_quark()
-            if okq and wait_quark():
-                Q.put(("msg", "夸克已带调试端口启动（9333~9336 之一），桥接可以驱动浏览器了。"))
+        # 浏览器调试端口：不在就自动带参拉起所选浏览器（夸克/Chrome）
+        bname = get_browser()
+        if not browser_debug_ok(bname):
+            label = "Chrome" if bname == "chrome" else "夸克"
+            Q.put(("msg", "%s没带调试端口，正在自动启动…" % label))
+            okq, msgq = start_browser(bname)
+            if okq and wait_browser(bname):
+                Q.put(("msg", "%s已带调试端口启动，桥接可以驱动浏览器了。" % label))
             elif okq:
-                Q.put(("msg", "夸克启动命令已发出但调试端口还没就绪，等 30 秒后点「刷新」；"
-                              "仍不行就用 start-quark-debug.cmd 手动启动。"))
+                Q.put(("msg", "%s启动命令已发出但调试端口还没就绪，等 30 秒后点「刷新」。" % label))
             else:
                 Q.put(("msg", msgq))
         Q.put(("status", {
@@ -276,7 +338,7 @@ class Panel:
         items = [
             ("bridge", "桥接服务  127.0.0.1:8095"),
             ("watchdog", "看门狗（已停用·按需模式）"),
-            ("cdp", "夸克浏览器  调试端口 9333"),
+            ("cdp", "浏览器调试端口（夸克/Chrome）"),
             ("login", "豆包登录态"),
         ]
         for i, (key, label) in enumerate(items):
@@ -299,7 +361,7 @@ class Panel:
         btns.pack(fill="x", padx=18)
 
         self._btn(btns, "启动桥接", self.act_start, C_ACCENT, "white", 0, 0, 2)
-        self._btn(btns, "启动夸克", self.act_quark, C_CARD, C_TEXT, 0, 2, 1)
+        self._btn(btns, "启动浏览器", self.act_browser, C_CARD, C_TEXT, 0, 2, 1)
         self._btn(btns, "停止", self.act_stop, C_CARD, C_TEXT, 0, 3, 1)
         self._btn(btns, "看日志", self.act_log, C_CARD, C_TEXT, 1, 0, 1)
         self._btn(btns, "打开目录", self.act_dir, C_CARD, C_TEXT, 1, 1, 1)
@@ -307,6 +369,19 @@ class Panel:
         self._btn(btns, "重启", self.act_restart, C_CARD, C_TEXT, 1, 3, 1)
         for c in range(4):
             btns.columnconfigure(c, weight=1)
+
+        # 浏览器选择行：夸克 / Chrome 单选
+        brow = tk.Frame(self.root, bg=C_BG)
+        brow.pack(fill="x", padx=18)
+        self.bvar = tk.StringVar(value=get_browser())
+        tk.Label(brow, text="浏览器：", bg=C_BG, fg=C_MUTED,
+                 font=self.f_ui).pack(side="left")
+        for text, val in (("夸克（9336）", "quark"), ("Chrome（9222）", "chrome")):
+            rb = tk.Radiobutton(brow, text=text, variable=self.bvar, value=val,
+                                command=self.act_switch_browser, bg=C_BG,
+                                font=self.f_ui, cursor="hand2",
+                                activebackground=C_BG, highlightthickness=0)
+            rb.pack(side="left", padx=(0, 10))
 
         foot = tk.Frame(self.root, bg=C_BG)
         foot.pack(fill="both", expand=True, padx=18, pady=(10, 14))
@@ -398,7 +473,7 @@ class Panel:
                 self.msg.configure(text="桥接正常，Toonflow 里直接点生成即可。")
             elif not ok3:
                 self.msg.configure(
-                    text="夸克没带调试端口 —— 点「启动夸克」，或面板打开时会自动尝试启动。")
+                    text="浏览器没带调试端口 —— 点「启动浏览器」，或面板打开时会自动尝试启动。")
             else:
                 self.msg.configure(text="桥接没在跑，点「启动桥接」。")
 
@@ -468,15 +543,17 @@ class Panel:
                 "cdp": check_cdp(), "tabs": doubao_tab_count()}))
         self._run_bg(job, "正在重启桥接…")
 
-    def act_quark(self):
+    def act_browser(self):
         def job():
-            if quark_debug_ok():
-                Q.put(("msg", "夸克调试端口已在线，不用重复启动。"))
+            bname = get_browser()
+            label = "Chrome" if bname == "chrome" else "夸克"
+            if browser_debug_ok(bname):
+                Q.put(("msg", "%s调试端口已在线，不用重复启动。" % label))
                 return
-            Q.put(("msg", "正在启动夸克（调试端口 9336）…"))
-            ok, msg = start_quark()
-            if ok and wait_quark():
-                Q.put(("msg", "夸克已带调试端口启动。"))
+            Q.put(("msg", "正在启动%s…" % label))
+            ok, msg = start_browser(bname)
+            if ok and wait_browser(bname):
+                Q.put(("msg", "%s已带调试端口启动。" % label))
             elif ok:
                 Q.put(("msg", "启动命令已发出但端口还没就绪；30 秒后点「刷新」。"))
             else:
@@ -484,7 +561,20 @@ class Panel:
             Q.put(("status", {
                 "bridge": check_bridge(), "watchdog": check_watchdog(),
                 "cdp": check_cdp(), "tabs": doubao_tab_count()}))
-        self._run_bg(job, "启动夸克中…")
+        self._run_bg(job, "启动浏览器中…")
+
+    def act_switch_browser(self):
+        """切换单选时：记住选择；桥接在跑则提示需重启桥接使 CDP_PORT 生效。"""
+        name = self.bvar.get()
+        set_browser(name)
+        label = "Chrome（9222）" if name == "chrome" else "夸克（9333~9336）"
+        if check_bridge()[0]:
+            Q.put(("msg", "已切换浏览器为%s。桥接正在跑，重启桥接后生效（点「重启」）。" % label))
+        else:
+            Q.put(("msg", "已切换浏览器为%s，下次启动桥接自动生效。" % label))
+        Q.put(("status", {
+            "bridge": check_bridge(), "watchdog": check_watchdog(),
+            "cdp": check_cdp(), "tabs": doubao_tab_count()}))
 
     def act_refresh(self):
         self._run_bg(lambda: (Q.put(("status", {
