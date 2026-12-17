@@ -9,6 +9,7 @@ CDP Runtime.evaluate 不受该限制，直接复用页面 JS 即可。
     generate_qwen(prompt, ratio="9:16", timeout=200, refs=None, log=print) -> 图片直链
 """
 import json
+import os
 import re
 import time
 import urllib.request
@@ -16,7 +17,26 @@ from pathlib import Path
 
 import websocket
 
-CDP_PORT = 9333
+# 调试端口自动发现：环境变量 CDP_PORT 优先（bridge 会按 browser.cfg 设成 9222），
+# 否则按 夸克9336/9335/9334/9333 顺序探测。硬编码 9333 在夸克落到其它端口时必挂。
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _detect_port():
+    env = os.environ.get("CDP_PORT", "").strip()
+    if env:
+        return int(env)
+    for p in (9336, 9335, 9334, 9333):
+        try:
+            with _OPENER.open(f"http://127.0.0.1:{p}/json/version", timeout=2) as r:
+                json.loads(r.read().decode("utf-8", "replace"))
+            return p
+        except Exception:  # noqa: BLE001
+            continue
+    return 9333
+
+
+CDP_PORT = _detect_port()
 QWEN_URL = "https://create.qianwen.com/r/ai-studio-pc/main/gen?tab=image"
 _IMGS_JS = (
     "(()=>{const a=[...document.querySelectorAll('img')].filter(i=>i.naturalWidth>=400)"
@@ -62,7 +82,7 @@ def _find_page(role):
     必须固定一个页面操作。
     """
     import os
-    targets = json.load(urllib.request.urlopen(f"http://127.0.0.1:{CDP_PORT}/json/list", timeout=10))
+    targets = json.load(_OPENER.open(f"http://127.0.0.1:{CDP_PORT}/json/list", timeout=10))
     pages = [t for t in targets if "create.qianwen.com" in (t.get("url") or "") and t.get("type") == "page"]
     if not pages:
         raise RuntimeError("CDP 里找不到千问页面，请先在夸克打开 create.qianwen.com 并登录")
