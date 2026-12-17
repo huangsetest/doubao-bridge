@@ -46,6 +46,8 @@ C_ACCENT = "#2563EB"
 
 Q = queue.Queue()
 
+QUARK_PORTS = ("9333", "9335", "9334", "9336")
+
 
 # ---------------------------------------------------------------- 探测
 
@@ -87,18 +89,24 @@ def check_watchdog():
 
 
 def check_cdp():
-    b = _get(CDP + "/version", 2)
-    if not b:
-        return False, "未监听"
-    try:
-        d = json.loads(b.decode("utf-8"))
-        return True, (d.get("Browser") or "").split("/")[0] or "在线"
-    except Exception:  # noqa: BLE001
-        return True, "在线"
+    """夸克调试端口：9333/9334/9335/9336 任意一个在线即可。"""
+    for p in QUARK_PORTS:
+        b = _get("http://127.0.0.1:%s/json/version" % p, 2)
+        if not b:
+            continue
+        try:
+            d = json.loads(b.decode("utf-8"))
+            return True, (d.get("Browser") or "").split("/")[0] or "在线"
+        except Exception:  # noqa: BLE001
+            return True, "在线"
+    return False, "未监听"
 
 
 def doubao_tab_count():
-    b = _get(CDP + "/list", 2)
+    for p in QUARK_PORTS:
+        b = _get("http://127.0.0.1:%s/json/list" % p, 2)
+        if b:
+            break
     if not b:
         return 0
     try:
@@ -142,6 +150,38 @@ def _popen(args):
 def start_bridge():
     exe = PYW if os.path.exists(PYW) else PY
     _popen([exe, BRIDGE])
+
+
+def quark_debug_ok():
+    """夸克调试端口 9333/9334/9335/9336 任意一个在线即算可用。"""
+    for p in QUARK_PORTS:
+        if _get("http://127.0.0.1:%s/json/version" % p, 1):
+            return True
+    return False
+
+
+def start_quark():
+    """带调试端口启动夸克。
+
+    注意不能直接 Popen：本进程若在 Job Object 里（自动化会话/部分启动方式），
+    子进程会一起被回收。cmd start 会让新进程挂在 explorer 名下，逃出 Job。
+    """
+    exe = r"C:\Program Files\Quark\quark.exe"
+    if not os.path.exists(exe):
+        return False, "找不到夸克（C:\\Program Files\\Quark\\quark.exe）"
+    args = '--remote-debugging-port=9336 --proxy-pac-url="file:///C:/Users/Administrator/.workbuddy/gh-proxy.pac"'
+    subprocess.Popen('cmd /c start "" "%s" %s' % (exe, args),
+                     shell=True, cwd=DIR,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return True, "已发出启动命令"
+
+
+def wait_quark(timeout=25):
+    for _ in range(int(timeout / 1.5)):
+        time.sleep(1.5)
+        if quark_debug_ok():
+            return True
+    return False
 
 
 def kill_port(port=8095):
@@ -188,18 +228,35 @@ class Panel:
         threading.Thread(target=self._autostart, daemon=True).start()
 
     def _autostart(self):
-        """打开面板 = 表达「我要用」；桥接没跑就顺手拉起来。"""
+        """打开面板 = 表达「我要用」；桥接没跑拉桥接，夸克没带调试端口拉夸克。"""
         time.sleep(1.5)
-        if check_bridge()[0]:
-            return
-        Q.put(("msg", "桥接没在跑，正在启动…"))
-        start_bridge()
-        for _ in range(10):
-            time.sleep(1.5)
-            if check_bridge()[0]:
-                break
+        if not check_bridge()[0]:
+            Q.put(("msg", "桥接没在跑，正在启动…"))
+            start_bridge()
+            for _ in range(10):
+                time.sleep(1.5)
+                if check_bridge()[0]:
+                    break
         ok, txt = check_bridge()
-        Q.put(("msg", "桥接已启动（%s）" % txt if ok else "启动失败，点「看日志」看报错。"))
+        if ok:
+            Q.put(("msg", "桥接已启动（%s）" % txt))
+        else:
+            Q.put(("msg", "启动失败，点「看日志」看报错。"))
+        Q.put(("status", {
+            "bridge": check_bridge(), "watchdog": check_watchdog(),
+            "cdp": check_cdp(), "tabs": doubao_tab_count()}))
+
+        # 夸克调试端口：不在就自动带参拉起（用户不用再双击第二个文件）
+        if not quark_debug_ok():
+            Q.put(("msg", "夸克没带调试端口，正在自动启动…"))
+            okq, msgq = start_quark()
+            if okq and wait_quark():
+                Q.put(("msg", "夸克已带调试端口启动（9333~9336 之一），桥接可以驱动浏览器了。"))
+            elif okq:
+                Q.put(("msg", "夸克启动命令已发出但调试端口还没就绪，等 30 秒后点「刷新」；"
+                              "仍不行就用 start-quark-debug.cmd 手动启动。"))
+            else:
+                Q.put(("msg", msgq))
         Q.put(("status", {
             "bridge": check_bridge(), "watchdog": check_watchdog(),
             "cdp": check_cdp(), "tabs": doubao_tab_count()}))
@@ -242,11 +299,12 @@ class Panel:
         btns.pack(fill="x", padx=18)
 
         self._btn(btns, "启动桥接", self.act_start, C_ACCENT, "white", 0, 0, 2)
-        self._btn(btns, "重启", self.act_restart, C_CARD, C_TEXT, 0, 2, 1)
+        self._btn(btns, "启动夸克", self.act_quark, C_CARD, C_TEXT, 0, 2, 1)
         self._btn(btns, "停止", self.act_stop, C_CARD, C_TEXT, 0, 3, 1)
         self._btn(btns, "看日志", self.act_log, C_CARD, C_TEXT, 1, 0, 1)
         self._btn(btns, "打开目录", self.act_dir, C_CARD, C_TEXT, 1, 1, 1)
-        self._btn(btns, "刷新", self.act_refresh, C_CARD, C_TEXT, 1, 2, 2)
+        self._btn(btns, "刷新", self.act_refresh, C_CARD, C_TEXT, 1, 2, 1)
+        self._btn(btns, "重启", self.act_restart, C_CARD, C_TEXT, 1, 3, 1)
         for c in range(4):
             btns.columnconfigure(c, weight=1)
 
@@ -340,7 +398,7 @@ class Panel:
                 self.msg.configure(text="桥接正常，Toonflow 里直接点生成即可。")
             elif not ok3:
                 self.msg.configure(
-                    text="夸克没带调试端口启动 —— 用桌面「夸克浏览器(带插件).cmd」重开。")
+                    text="夸克没带调试端口 —— 点「启动夸克」，或面板打开时会自动尝试启动。")
             else:
                 self.msg.configure(text="桥接没在跑，点「启动桥接」。")
 
@@ -409,6 +467,24 @@ class Panel:
                 "bridge": check_bridge(), "watchdog": check_watchdog(),
                 "cdp": check_cdp(), "tabs": doubao_tab_count()}))
         self._run_bg(job, "正在重启桥接…")
+
+    def act_quark(self):
+        def job():
+            if quark_debug_ok():
+                Q.put(("msg", "夸克调试端口已在线，不用重复启动。"))
+                return
+            Q.put(("msg", "正在启动夸克（调试端口 9336）…"))
+            ok, msg = start_quark()
+            if ok and wait_quark():
+                Q.put(("msg", "夸克已带调试端口启动。"))
+            elif ok:
+                Q.put(("msg", "启动命令已发出但端口还没就绪；30 秒后点「刷新」。"))
+            else:
+                Q.put(("msg", msg))
+            Q.put(("status", {
+                "bridge": check_bridge(), "watchdog": check_watchdog(),
+                "cdp": check_cdp(), "tabs": doubao_tab_count()}))
+        self._run_bg(job, "启动夸克中…")
 
     def act_refresh(self):
         self._run_bg(lambda: (Q.put(("status", {
