@@ -15,12 +15,16 @@
 
 ## 快速开始（下载 exe 的用户）
 
-1. **下载** Releases 里的两个文件：
-   - `浏览器桥接生图服务.exe` —— 主程序
-   - `Toonflow配置补丁.exe` —— 一键接入 Toonflow
-2. **双击 `浏览器桥接生图服务.exe`**，面板里点「启动服务」。
+1. **下载** [Releases](https://github.com/huangsetest/doubao-bridge/releases/latest) 里的两个文件，
+   放进**同一个文件夹**：
+   - `BrowserBridge.exe` —— 主程序（浏览器桥接生图服务）
+   - `ToonflowPatcher.exe` —— 一键接入 Toonflow
+
+   > 下载后可以随意重命名，程序不依赖文件名。
+2. **双击 `BrowserBridge.exe`**，面板里点「启动服务」。
    首次会自动拉起浏览器调试实例，**在浏览器里登录一次豆包/千问/元宝等**（登录态会记住）。
-3. **双击 `Toonflow配置补丁.exe`**，它会自动找到 Toonflow 并写入配置（原配置自动备份）。
+3. **双击 `ToonflowPatcher.exe`**，它会自动找到 Toonflow 并写入配置（原配置自动备份）。
+   想先预览会改什么，命令行加 `--dry-run`。
 4. **重启 Toonflow**，节点里就能选到「浏览器桥接生图服务」了。
 
 > LLM（大模型对话）需要你自己的 API，在 Toonflow 界面里手动添加即可；
@@ -167,7 +171,7 @@ curl http://127.0.0.1:8095/v1/models
 
 ## 启动 / 停止
 
-**推荐：直接双击 `浏览器桥接生图服务.exe`**（图形面板，一键启动/停止/看日志）。
+**推荐：直接双击 `BrowserBridge.exe`**（图形面板，一键启动/停止/看日志）。
 
 ```powershell
 # 命令行方式

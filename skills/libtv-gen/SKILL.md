@@ -15,7 +15,7 @@ LibTV 的所有生成能力都走本机桥接 **`http://127.0.0.1:8095`**，桥�
 python scripts/libtv.py health
 ```
 
-1. 桥接活着（返回 `{"ok": true, ...}`）。没活就双击桌面「浏览器桥接生图服务.exe」，
+1. 桥接活着（返回 `{"ok": true, ...}`）。没活就双击「BrowserBridge.exe」面板，
    或跑 `C:\doubao-bridge\start-bridge.cmd`，再查一次。
 2. `libtv` 那行 `logged_in` 为 `true`。为 `false` 时先在 Chrome 打开 `https://www.libtv.com/`
    登录，再重试。

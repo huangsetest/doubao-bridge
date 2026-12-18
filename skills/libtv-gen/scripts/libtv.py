@@ -70,7 +70,7 @@ def cmd_health(_args):
         h = _get("/health")
     except Exception as e:  # noqa: BLE001
         print("桥接未运行：%s" % e)
-        print("启动方式：双击桌面「浏览器桥接生图服务.exe」，或运行 C:\\doubao-bridge\\start-bridge.cmd")
+        print("启动方式：双击「BrowserBridge.exe」面板，或运行 C:\\doubao-bridge\\start-bridge.cmd")
         return 1
     print("bridge:", json.dumps(h, ensure_ascii=False))
     try:

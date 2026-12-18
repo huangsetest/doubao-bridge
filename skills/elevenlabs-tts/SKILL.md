@@ -19,7 +19,7 @@ Toonflow 里已装好音频供应商 `elevenlabs.ts`（模型 `elevenlabs-tts`�
 python scripts/elevenlabs.py health
 ```
 
-1. 桥接活着（返回 `{"ok": true, ...}`）。没活就双击桌面「浏览器桥接生图服务.exe」，
+1. 桥接活着（返回 `{"ok": true, ...}`）。没活就双击「BrowserBridge.exe」面板，
    或跑 `C:\doubao-bridge\start-bridge.cmd`，再查一次。
 2. `elevenlabs` 那项 `cdp` 为 `true`。为 `false` 说明取不到凭据——
    **去夸克（CDP 9333）打开 `https://elevenlabs.io/app/speech-synthesis/text-to-speech`
