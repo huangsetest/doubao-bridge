@@ -15,20 +15,30 @@
 
 ## 快速开始（下载 exe 的用户）
 
-1. **下载** [Releases](https://github.com/huangsetest/doubao-bridge/releases/latest) 里的两个文件，
-   放进**同一个文件夹**：
-   - `BrowserBridge.exe` —— 主程序（浏览器桥接生图服务）
-   - `ToonflowPatcher.exe` —— 一键接入 Toonflow
+**下载 3 个文件，全部搞定。** 全部在
+[Releases](https://github.com/huangsetest/doubao-bridge/releases/latest) 里：
 
-   > 下载后可以随意重命名，程序不依赖文件名。
-2. **双击 `BrowserBridge.exe`**，面板里点「启动服务」。
+| 文件 | 作用 | 大小 |
+|---|---|---|
+| `toonflow-2.1.0-Setup.exe` | Toonflow 本体（官方安装包镜像） | 43.7 MB |
+| `BrowserBridge.exe` | 浏览器桥接生图服务（面板 + 服务） | 28.9 MB |
+| `ToonflowPatcher.exe` | 一键把桥接接入 Toonflow | 10.5 MB |
+
+1. **装 Toonflow**：双击 `toonflow-2.1.0-Setup.exe`，默认路径即可。
+2. **把两个 bridge 文件放进同一个文件夹**（例如 `D:\browser-bridge\`）。
+   > exe 名可以随意改，程序不依赖文件名。
+3. **双击 `BrowserBridge.exe`**，面板里点「启动服务」。
    首次会自动拉起浏览器调试实例，**在浏览器里登录一次豆包/千问/元宝等**（登录态会记住）。
-3. **双击 `ToonflowPatcher.exe`**，它会自动找到 Toonflow 并写入配置（原配置自动备份）。
+4. **双击 `ToonflowPatcher.exe`**，它会自动找到 Toonflow 并写入配置（原配置自动备份）。
    想先预览会改什么，命令行加 `--dry-run`。
-4. **重启 Toonflow**，节点里就能选到「浏览器桥接生图服务」了。
+5. **重启 Toonflow**，节点里就能选到「浏览器桥接生图服务」了。
 
 > LLM（大模型对话）需要你自己的 API，在 Toonflow 界面里手动添加即可；
 > 本服务只管生图/出视频，不需要任何 API key。
+
+> Toonflow 安装包是 [HBAI-Ltd/Toonflow-app](https://github.com/HBAI-Ltd/Toonflow-app) v2.1.0
+> 官方发布版的原样镜像（MIT 协议）。sha256 `d5967e4e...c1e9f1`，与官方 `digest` 一致。
+> 需要 ARM64 / macOS / Linux / Android 版本请去[官方 Releases](https://github.com/HBAI-Ltd/Toonflow-app/releases/latest)。
 
 ---
 
