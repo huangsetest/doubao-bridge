@@ -607,6 +607,20 @@ def _card_count(tab):
         return 0
 
 
+# 视频生成完成的文案提示（豆包版本不同措辞不同）：
+#   旧版：「你的视频生成好了」
+#   2026-12 新版：「视频已生成完成」
+_DONE_NEEDLES = ("你的视频生成好了", "视频已生成完成")
+
+
+def _done_count(tab):
+    """统计「视频生成完成」文案的总出现次数（兼容新旧措辞）。"""
+    total = 0
+    for needle in _DONE_NEEDLES:
+        total += _count(tab, needle)
+    return total
+
+
 def _generate_video_legacy(image_paths, motion_prompt, timeout=GEN_TIMEOUT, log=print,
                             model="", duration=0, ratio=""):
     """图生视频，返回视频 bytes（原实现）。"""
@@ -628,7 +642,7 @@ def _generate_video_legacy(image_paths, motion_prompt, timeout=GEN_TIMEOUT, log=
             raise RuntimeError("发送失败（发送按钮不可用）")
 
         # 等脚本回复
-        base_done = _count(tab, "你的视频生成好了")
+        base_done = _done_count(tab)
         base_cards = _card_count(tab)
         for _ in range(40):
             time.sleep(3)
@@ -640,14 +654,15 @@ def _generate_video_legacy(image_paths, motion_prompt, timeout=GEN_TIMEOUT, log=
         _paste(tab, "确认")
         _send(tab)
 
-        # 等生成完成（计数增长）
+        # 等生成完成（文案计数增长 或 卡片数增长，任一满足即算完成）
         t0 = time.time()
         while time.time() - t0 < timeout:
             time.sleep(8)
-            c = _count(tab, "你的视频生成好了")
-            if c > base_done and _card_count(tab) > base_cards:
-                log("  豆包：视频生成完毕（%.0fs，卡片 %d→%d）"
-                    % (time.time() - t0, base_cards, _card_count(tab)))
+            c = _done_count(tab)
+            cc = _card_count(tab)
+            if c > base_done or cc > base_cards:
+                log("  豆包：视频生成完毕（%.0fs，完成文案 %d→%d，卡片 %d→%d）"
+                    % (time.time() - t0, base_done, c, base_cards, cc))
                 break
         else:
             raise RuntimeError("视频生成超时 %ds" % timeout)

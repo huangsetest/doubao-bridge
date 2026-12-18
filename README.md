@@ -124,6 +124,10 @@ curl http://127.0.0.1:8095/v1/engines
 | `vidu_driver.py` | Vidu 文生图 / 图生视频驱动，CDP 直连 |
 | `libtv_driver.py` | LibTV 对话创作生图 / 生视频驱动，CDP 直连 |
 | `elevenlabs_driver.py` | ElevenLabs 语音合成驱动（网页登录态取 token + 官方 REST 出 mp3） |
+| `qianwen_driver.py` | 千问 AI Studio（create.qianwen.com）图生视频驱动，免费模型 HappyHorse 1.1 |
+| `storyboard.py` | 文案 → 分镜视频全流程脚本（health/character/scene/split/video/all） |
+| `mcp_server.py` | **MCP server**：把上面能力暴露成 8 个工具，供任意 MCP 客户端跨会话调用 |
+| `mcp_smoke.py` / `mcp_test_video.py` / `test_fallback.py` | MCP 与回退链路的自测脚本 |
 | `quark_cdp.py` | 极简 CDP 客户端 + 端口自动发现 |
 | `_make_providers.py` | 生成 Toonflow 的 `data/providers/*.ts` 适配器（万相/RunningHub/即梦/百度/元宝/wan27） |
 | `启动夸克-调试模式.cmd` | 带 9336 调试端口启动夸克 |
@@ -480,3 +484,64 @@ if(!n){
 这些是 Toonflow 自身的应用文件，**不属于本仓库**，所以没提交；
 升级 Toonflow 后需要重新打补丁。
 
+
+---
+
+## 2026-12-19 新增：文案 → 分镜视频 全链路 + storyboard MCP server
+
+把一段文案变成「角色四视图 + 场景图 + N 段分镜视频」的完整链路，**跨会话 / 跨 agent 可调用**。
+
+### 用 MCP 而不是 skill
+
+skill 只在「装了它 + 当前会话加载了」的 agent 里生效；MCP 是进程级协议，
+任何 MCP 客户端（另一个 WorkBuddy 会话、Claude Desktop、Cursor、自写脚本）加一行配置就能调。
+
+`~/.workbuddy/mcp.json`：
+
+```json
+"storyboard": {
+  "command": "C:/Users/Administrator/AppData/Local/Programs/Python/Python312/python.exe",
+  "args": ["C:/doubao-bridge/mcp_server.py"],
+  "env": { "CDP_PORT": "9333", "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1" },
+  "disabled": false
+}
+```
+
+### 8 个工具
+
+| 工具 | 说明 |
+|---|---|
+| `storyboard_health` | 探活豆包生图 / 豆包生视频 / 千问三通道 |
+| `gen_character` | 角色四视图拼版图（异步，返回 `job_id`） |
+| `gen_scene` | 场景概念图（异步） |
+| `gen_video` | 单段图生视频，`engine=auto` 时**豆包优先 → 千问兜底** |
+| `gen_storyboard` | 一键跑全链路（异步） |
+| `job_status` / `job_list` / `list_outputs` | 轮询与产物查询 |
+
+**全部异步**：单段视频 2–3 分钟，同步调用会被客户端超时掐断，所以一律先拿 `job_id` 再轮询。
+
+### 引擎回退
+
+`engine=auto`（默认）：先试豆包，抛错命中 `额度` / `次数已用完` / `已用完` / `会员专享` /
+`订阅会员` / `不足` → 标记豆包「不可用」10 分钟并自动切千问；两家都挂则两边错误一并返回。
+可强制单引擎：`engine="doubao"` / `engine="qianwen"`。
+
+### 千问要留意的两件事
+
+1. **参考图有硬规格限制**：豆包原图 2730×1536 / 2.8MB 会被判「选择的素材均不满足上传要求，已自动丢弃」。
+   `_prep_refs()` 会自动压到长边 ≤1280、转 JPEG、体积 ≤4MB（实测 2.8MB → 0.1MB）。
+2. **免费模型也扣积分**：`HappyHorse 1.1` 是 7 个视频模型里唯一非 VIP 的，但仍消耗积分；
+   积分不足时会弹「当前积分不足，获得更多积分继续创作」，这是余额问题不是权限问题。
+
+### 实测记录
+
+- MCP `gen_video` 全链路 173s 产出 720×1280 / 5.056s / 1.22MB MP4（engine=doubao）
+- 回退链路四断言全绿：额度错误触发切换 ✅ / 豆包被标记死亡 ✅ / 千问被真正调用 ✅ / 失败两家原因都带回 ✅
+
+### MCP 相关踩坑
+
+- `mcp` 2.1.1 **没有 `FastMCP`** → 用 `from mcp.server.mcpserver import MCPServer` + `.add_tool()`
+- job 状态只有 **`running` / `done` / `failed`**（不是 `error`），轮询写成 `error` 会永远卡住
+- 客户端字段是 snake_case：`init.server_info`、`res.is_error`
+- 工具函数里**不能 `print()`**：stdio 传输下 stdout 就是协议通道，日志走 `_job_log()` 存内存
+- `_JOBS` 只在单进程内可见，跨会话查同一个 job 需落盘（未实现）

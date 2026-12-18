@@ -45,3 +45,22 @@ _*.img
 *.token
 cookies*.json
 dist/
+
+# 分镜链路运行时产物（视频/图片体积大，可重建）
+storyboard_out/
+
+# 千问探路脚本（一次性调试用，功能已收敛进 qianwen_driver.py）
+qianwen_probe.py
+qianwen_gen.py
+qianwen_model.py
+qianwen_model_list.py
+qianwen_pick_model.py
+qianwen_struct.py
+qianwen_video.py
+qianwen_click_model.py
+qianwen_run.py
+qianwen_poll.py
+qianwen_dl.py
+qw_credits.py
+qw_diag.py
+qw_score.py
