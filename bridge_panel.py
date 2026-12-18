@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""豆包桥接服务 · 桌面控制面板（按需模式）
+"""浏览器桥接生图服务 · 桌面控制面板（按需模式）
 
 本程序是桥接的「仪表盘 + 遥控器」：
   - 桥接本体 bridge.py 只在你想用的时候手动启动，不设开机自启、不设看门狗；
@@ -19,14 +19,22 @@ import urllib.request
 import tkinter as tk
 from tkinter import font as tkfont
 
-DIR = r"C:\doubao-bridge"
+def _app_dir():
+    """源码运行时 = 本文件所在目录；打包成 exe 后 = exe 所在目录。"""
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+DIR = _app_dir()
 BRIDGE = os.path.join(DIR, "bridge.py")
 PIDFILE = os.path.join(DIR, "watchdog.pid")
 BRIDGE_LOG = os.path.join(DIR, "bridge.log")
 ICO = os.path.join(DIR, "bridge.ico")
 
-PY = r"C:\Users\Administrator\AppData\Local\Programs\Python\Python312\python.exe"
-PYW = r"C:\Users\Administrator\AppData\Local\Programs\Python\Python312\pythonw.exe"
+# 解释器：打包后用的是 exe 自身；源码运行时用当前解释器。
+PY = sys.executable
+PYW = PY.replace("python.exe", "pythonw.exe") if not getattr(sys, "frozen", False) else PY
 
 HEALTH = "http://127.0.0.1:8095/health"
 CDP = "http://127.0.0.1:9333/json"
@@ -167,6 +175,15 @@ def _popen(args):
 
 
 def start_bridge():
+    """启动桥接服务。
+
+    源码运行：pythonw.exe bridge.py
+    打包成 exe：同一个 exe 带 --bridge 参数，内部直接跑 bridge.main()
+    """
+    if getattr(sys, "frozen", False):
+        exe = sys.executable
+        _popen([exe, "--bridge"])
+        return
     exe = PYW if os.path.exists(PYW) else PY
     _popen([exe, BRIDGE])
 
@@ -188,14 +205,37 @@ def start_quark():
     exe = r"C:\Program Files\Quark\quark.exe"
     if not os.path.exists(exe):
         return False, "找不到夸克（C:\\Program Files\\Quark\\quark.exe）"
-    args = '--remote-debugging-port=9336 --proxy-pac-url="file:///C:/Users/Administrator/.workbuddy/gh-proxy.pac"'
+    args = '--remote-debugging-port=9336'
+    # 可选 PAC：优先环境变量 BRIDGE_PAC，其次本机 gh-proxy.pac。
+    # 不存在就不加，否则夸克会因为 file:/// 无效路径启动异常。
+    pac = os.environ.get("BRIDGE_PAC", "")
+    if not pac:
+        cand = os.path.join(os.path.expanduser("~"), ".workbuddy", "gh-proxy.pac")
+        pac = cand if os.path.exists(cand) else ""
+    if pac:
+        args += ' --proxy-pac-url="file:///%s"' % pac.replace("\\", "/")
     subprocess.Popen('cmd /c start "" "%s" %s' % (exe, args),
                      shell=True, cwd=DIR,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return True, "已发出启动命令"
 
 
-CHROME_EXE = r"C:\Users\Administrator\AppData\Local\Google\Chrome\Bin\chrome.exe"
+def _find_chrome():
+    """跨机器探测 Chrome，避免写死个人路径。"""
+    cands = [
+        os.environ.get("CHROME_EXE", ""),
+        os.path.join(os.environ.get("LOCALAPPDATA", ""), r"Google\Chrome\Bin\chrome.exe"),
+        os.path.join(os.environ.get("LOCALAPPDATA", ""), r"Google\Chrome\Application\chrome.exe"),
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    ]
+    for c in cands:
+        if c and os.path.exists(c):
+            return c
+    return ""
+
+
+CHROME_EXE = _find_chrome()
 
 
 def start_chrome():
@@ -266,7 +306,7 @@ class Panel:
         self.root = root
         self.busy = False
         self.rows = {}
-        root.title("豆包桥接服务")
+        root.title("浏览器桥接生图服务")
         root.configure(bg=C_BG)
         root.geometry("486x452")
         root.resizable(False, False)
@@ -326,7 +366,7 @@ class Panel:
     def _build(self):
         head = tk.Frame(self.root, bg=C_BG)
         head.pack(fill="x", padx=18, pady=(16, 8))
-        tk.Label(head, text="豆包桥接服务", bg=C_BG, fg=C_TEXT,
+        tk.Label(head, text="浏览器桥接生图服务", bg=C_BG, fg=C_TEXT,
                  font=self.f_h1).pack(anchor="w")
         tk.Label(head, text="Toonflow 生图/生视频/语音走本机 127.0.0.1:8095",
                  bg=C_BG, fg=C_MUTED, font=self.f_small).pack(anchor="w", pady=(2, 0))
@@ -615,13 +655,33 @@ class Panel:
         self.logbox.configure(state="disabled")
 
 
+def _run_bridge_embedded():
+    """在打包后的 exe 里跑桥接服务本体（不启动面板 UI）。"""
+    try:
+        if DIR not in sys.path:
+            sys.path.insert(0, DIR)
+        import bridge as _b
+        _b.main()
+    except Exception as ex:  # noqa: BLE001
+        try:
+            ctypes.windll.user32.MessageBoxW(
+                0, "桥接服务启动失败：\n%s" % ex, "浏览器桥接生图服务", 0x10)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def main():
+    # 打包成单文件 exe 后，带 --bridge 就只跑桥接服务（不开面板窗口）
+    if "--bridge" in sys.argv:
+        _run_bridge_embedded()
+        return
+
     # 单实例
     try:
-        ctypes.windll.kernel32.CreateMutexW(None, False, "Global\\DoubaoBridgePanel")
+        ctypes.windll.kernel32.CreateMutexW(None, False, "Global\\BrowserBridgePanel")
         if ctypes.windll.kernel32.GetLastError() == 183:
             ctypes.windll.user32.MessageBoxW(
-                0, "面板已经在运行了。", "豆包桥接服务", 0x40)
+                0, "面板已经在运行了。", "浏览器桥接生图服务", 0x40)
             return
     except Exception:  # noqa: BLE001
         pass

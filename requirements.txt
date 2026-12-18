@@ -1,0 +1,5 @@
+# 浏览器桥接生图服务 —— 运行依赖
+# 除这三个外全部是 Python 标准库。
+Pillow>=10.0
+psutil>=5.9
+websocket-client>=1.6

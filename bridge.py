@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-豆包生图桥接服务 (doubao-bridge)
+浏览器桥接生图服务 (doubao-bridge)
 
 把「bsk 驱动已登录 Chrome 里的豆包网页」包装成 OpenAI 兼容接口，
 这样 Toonflow / 其它任何支持 /v1/images/generations 的客户端都能直接用。
@@ -69,7 +69,16 @@ INSTANCE = os.environ.get("DOUBAO_BSK_INSTANCE", "e599e111")
 CHAT_URL = "https://www.doubao.com/chat/?from_login=1"
 CHAT_NEW_URL = "https://www.doubao.com/chat/"
 PORT = int(os.environ.get("DOUBAO_BRIDGE_PORT", "8095"))
-BASE_DIR = Path(os.environ.get("DOUBAO_BRIDGE_DIR", r"C:\doubao-bridge"))
+
+
+def _default_base_dir():
+    """源码运行时 = 本文件所在目录；打包成 exe 后 = exe 所在目录。"""
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+BASE_DIR = Path(os.environ.get("DOUBAO_BRIDGE_DIR", _default_base_dir()))
 IMAGE_DIR = BASE_DIR / "images"
 LOG_FILE = BASE_DIR / "bridge.log"
 
@@ -615,8 +624,13 @@ def generate_qwen_images(prompt, n=1, images=None):
     cdp = None
     if driver == "cdp":
         # CDP 直连：绕开 bsk 在夸克上的 context/observation 冲突
+        # ⚠️ 只用同目录下的 cdp_qwen.py（已随仓库分发）。
+        #    历史上这里指向 C:\Users\Administrator\WorkBuddy\toonflow-storyboard-pipeline\scripts，
+        #    别的机器上不存在 → 千问会静默回退 bsk，所以必须去掉外部依赖。
         try:
-            sys.path.insert(0, r"C:\Users\Administrator\WorkBuddy\toonflow-storyboard-pipeline\scripts")
+            _here = os.path.dirname(os.path.abspath(__file__))
+            if _here not in sys.path:
+                sys.path.insert(0, _here)
             import cdp_qwen as cdp
             log("  千问走 CDP 直连")
         except Exception as e:  # noqa: BLE001
@@ -2148,7 +2162,7 @@ def main():
         pass
     BASE_DIR.mkdir(parents=True, exist_ok=True)
     IMAGE_DIR.mkdir(parents=True, exist_ok=True)
-    log("doubao-bridge 启动 http://127.0.0.1:%d  实例=%s" % (PORT, INSTANCE))
+    log("浏览器桥接生图服务 启动 http://127.0.0.1:%d  实例=%s" % (PORT, INSTANCE))
     if ensure_daemon():
         code, out = bsk(["browsers"], timeout=30)
         log("浏览器: %s" % " | ".join(l.strip() for l in out.splitlines()[1:] if l.strip())[:300])

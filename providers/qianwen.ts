@@ -5,7 +5,7 @@
  * 在 create.qianwen.com 的「图片生成」里出图，消耗千问积分而非 API 额度。
  * 支持参考图：连到节点上的图片会作为「参考内容」上传到千问页面。
  *
- * 依赖：C://doubao-bridge//bridge.py 运行中，且 Chrome 里 create.qianwen.com 已登录。
+ * 依赖：浏览器桥接生图服务 运行中，且 Chrome 里 create.qianwen.com 已登录。
  */
 
 const rules = [

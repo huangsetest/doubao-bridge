@@ -23,6 +23,10 @@ _*.txt
 build/
 *.spec
 
+# 打包产物（exe 体积大，走 GitHub Releases 分发，不进源码仓库）
+dist/
+*.exe
+
 # 备份文件
 *.bak-*
 *.orig
@@ -30,7 +34,6 @@ build/
 # 一次性探测 / 调试产物
 debug_flow.py
 hy_test.py
-qw_upload.py
 jimeng_batch.py
 jimeng_gen.py
 jimeng_grab.py

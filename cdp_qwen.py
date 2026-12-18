@@ -54,10 +54,30 @@ _BUSY_JS = (
 )
 _ERR_HINTS = ["积分不足", "积分已用完", "余额不足", "额度不足", "额度已用完",
               "生成失败", "内容不合规", "违规", "请稍后再试"]
+# 🔴 生成前检查必须只看「实时提示区」，不能扫整个 body：
+#   作品列表里任何一张历史失败卡片（如 2026/12/11 的「生成失败，请稍后重试」）
+#   都会被全文扫描命中 → 误判成「额度不足」，导致请求根本没发出去就秒失败。
+#   实测证据：全页扫描命中「生成失败」，收窄扫描返回 NONE，而同一次生成正常。
 _ERR_SCAN_JS = (
-    "(()=>{const t=document.body.innerText||'';"
+    "(()=>{"
     "const ks=" + json.dumps(_ERR_HINTS, ensure_ascii=False) + ";"
-    "const hit=ks.filter(k=>t.indexOf(k)>=0);return hit.length?hit.join(','):'NONE'})()"
+    "const inHistory=(e)=>e.closest('[class*=history-list-item],[class*=historyItem],"
+    "[class*=virtualWaterfall],button')!==null;"
+    "const zone=[...document.querySelectorAll('[role=alert],[class*=toast],[class*=Toast],"
+    "[class*=notice],[class*=Notice],[class*=message],[class*=Message],[class*=error],[class*=Error]')]"
+    ".filter(e=>!inHistory(e))"
+    ".map(e=>e.innerText||'').join(' ');"
+    "const hit=ks.filter(k=>zone.indexOf(k)>=0);return hit.length?hit.join(','):'NONE'})()"
+)
+# 作品列表里历史卡片的旧错误文案（本轮生成前已存在，不能当成本次结果）
+# 同样排除瀑布流历史项，否则旧失败卡片会一直被算进来
+_ERR_SNAPSHOT_JS = (
+    "(()=>{"
+    "const ks=" + json.dumps(_ERR_HINTS, ensure_ascii=False) + ";"
+    "const all=[...document.querySelectorAll('[class*=errorTips],[class*=errorTipsItem]')]"
+    ".filter(e=>e.closest('[class*=virtualWaterfall]')===null)"
+    ".map(e=>e.innerText||'').join(' ');"
+    "const hit=ks.filter(k=>all.indexOf(k)>=0);return hit.length?hit.join(','):'NONE'})()"
 )
 _SET_PROMPT_JS = None  # 动态生成
 _CLICK_GEN_JS = (
@@ -276,9 +296,13 @@ def full_src(url, tries=8, log=print):
 def generate_qwen(prompt, ratio="9:16", timeout=900, refs=None, log=print):
     log("  CDP千问：%s" % prompt[:50])
     # 页面已在创作页，不导航（保登录态）
+    # 生成前只认实时提示区；作品列表里的历史失败卡片记为基线，不算本次错误
     err = ev(_ERR_SCAN_JS)
     if err and "NONE" not in err and any(k in err for k in _ERR_HINTS):
         raise RuntimeError("千问额度不足/错误：%s" % err)
+    base_err = (ev(_ERR_SNAPSHOT_JS) or "NONE")
+    if base_err != "NONE":
+        log("  已有历史错误文案（基线，忽略）：%s" % base_err)
 
     if refs:
         for p in refs:
@@ -371,6 +395,12 @@ def generate_qwen(prompt, ratio="9:16", timeout=900, refs=None, log=print):
                 err = ev(_ERR_SCAN_JS)
                 if err and "NONE" not in err:
                     raise RuntimeError("千问生图报错：%s" % err)
+                # 兜底：全文新出现的错误（不在基线里的）
+                now_err = (ev(_ERR_SNAPSHOT_JS) or "NONE")
+                fresh = [k for k in now_err.split(",")
+                         if k and k != "NONE" and k not in base_err.split(",")]
+                if fresh:
+                    raise RuntimeError("千问生图报错：%s" % ",".join(fresh))
             except RuntimeError:
                 raise
             except Exception:  # noqa: BLE001
